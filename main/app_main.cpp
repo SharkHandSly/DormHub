@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <sys/time.h>
 
 #include "esp_app_desc.h"
@@ -9,15 +11,27 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
 #include "dormhub/board.hpp"
+#include "dormhub/ble.hpp"
+#include "dormhub/academic.hpp"
+#include "dormhub/audio.hpp"
+#include "dormhub/environment.hpp"
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
+#include "dormhub/focus.hpp"
 #include "dormhub/model.hpp"
+#include "dormhub/ota.hpp"
 #include "dormhub/platform.hpp"
+#include "dormhub/power.hpp"
+#include "dormhub/scheduler.hpp"
+#include "dormhub/storage.hpp"
 #include "dormhub/ui.hpp"
+#include "dormhub/web.hpp"
+#include "dormhub/voice.hpp"
 
 namespace {
 
@@ -66,7 +80,56 @@ public:
         auto& model = dormhub::Model::instance();
         ESP_RETURN_ON_ERROR(model.initialize(), kTag, "model init failed");
         ESP_RETURN_ON_ERROR(dormhub::board::initialize(), kTag, "board init failed");
+        const esp_err_t audio_result = dormhub::audio::initialize();
+        if (audio_result != ESP_OK) {
+            ESP_LOGW(kTag, "audio subsystem degraded: %s", esp_err_to_name(audio_result));
+        }
+        const esp_err_t storage_result = dormhub::storage::initialize();
+        if (storage_result != ESP_OK) {
+            ESP_LOGW(kTag, "storage started in degraded mode: %s",
+                     esp_err_to_name(storage_result));
+        }
+        const esp_err_t sync_result = dormhub::storage::sync_model_files();
+        if (sync_result != ESP_OK) {
+            ESP_LOGW(kTag, "initial JSON sync incomplete: %s", esp_err_to_name(sync_result));
+        }
+        const esp_err_t sd_ota_result = dormhub::ota::apply_sd_update_if_present();
+        if (sd_ota_result != ESP_OK && sd_ota_result != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(kTag, "SD OTA rejected: %s", esp_err_to_name(sd_ota_result));
+        }
+        ESP_RETURN_ON_ERROR(dormhub::environment::initialize(), kTag,
+                            "environment service init failed");
+        ESP_RETURN_ON_ERROR(dormhub::scheduler::initialize(), kTag,
+                            "scheduler init failed");
+        ESP_RETURN_ON_ERROR(dormhub::power::initialize(), kTag, "power manager init failed");
+        // The RGB/SPI display driver needs DMA-capable internal memory too, so
+        // reserve its buffers before the radio and speech stacks start.
         ESP_RETURN_ON_ERROR(dormhub::ui::initialize(), kTag, "UI init failed");
+        // The ESP32-S3 cannot fit the display DMA pool, SoftAP, BLE controller
+        // and ESP-SR in internal RAM at the same time.  SoftAP is the default
+        // provisioning channel; disabling it in settings selects BLE on the
+        // next boot instead.
+        ESP_RETURN_ON_ERROR(model.lock(), kTag, "model lock failed");
+        const bool softap_enabled = model.state().settings.softap_enabled != 0;
+        model.unlock();
+        if (softap_enabled) {
+            const esp_err_t web_result = dormhub::web::initialize();
+            if (web_result != ESP_OK) {
+                ESP_LOGW(kTag, "local Web configuration unavailable: %s",
+                         esp_err_to_name(web_result));
+            }
+            ESP_LOGI(kTag, "radio arbitration: SoftAP active, BLE deferred");
+        } else {
+            const esp_err_t ble_result = dormhub::ble::initialize();
+            if (ble_result != ESP_OK) {
+                ESP_LOGW(kTag, "BLE control unavailable: %s", esp_err_to_name(ble_result));
+            }
+            ESP_LOGI(kTag, "radio arbitration: BLE active, SoftAP disabled");
+        }
+        const esp_err_t voice_result = dormhub::voice::initialize();
+        if (voice_result != ESP_OK) {
+            ESP_LOGW(kTag, "push-to-talk voice unavailable: %s", esp_err_to_name(voice_result));
+        }
         initialize_clock();
         sample_environment();
         sample_battery();
@@ -79,7 +142,8 @@ public:
                  state_.battery_mv, state_.battery_percent,
                  state_.sd_online ? "mounted" : "absent");
         refresh_model_view();
-        return dormhub::ui::update(state_);
+        ESP_RETURN_ON_ERROR(dormhub::ui::update(state_), kTag, "initial UI update failed");
+        return dormhub::ota::confirm_running_image();
     }
 
     void run() {
@@ -165,10 +229,30 @@ private:
     }
 
     void sample_environment() {
-        dormhub::board::EnvironmentReading reading{};
-        if (dormhub::board::read_environment(reading) == ESP_OK) {
+        time_t now = 0;
+        time(&now);
+        if (dormhub::environment::sample(now) == ESP_OK) {
+            const auto& reading = dormhub::environment::current();
             state_.temperature_centi_c = reading.temperature_centi_c;
             state_.humidity_centi_percent = reading.humidity_centi_percent;
+            state_.dewpoint_centi_c = reading.dewpoint_centi_c;
+            std::snprintf(state_.comfort, sizeof(state_.comfort), "%s",
+                          dormhub::environment::comfort_text(reading.comfort));
+            dormhub::environment::TrendPoint points[32]{};
+            auto range = [&](uint32_t window, uint32_t bucket, int32_t& minimum,
+                             int32_t& maximum) {
+                const size_t count = dormhub::environment::trend(now, window, bucket,
+                                                                 points, std::size(points));
+                minimum = maximum = reading.temperature_centi_c;
+                for (size_t i = 0; i < count; ++i) {
+                    minimum = std::min(minimum, points[i].temperature_centi_c);
+                    maximum = std::max(maximum, points[i].temperature_centi_c);
+                }
+            };
+            range(24 * 60 * 60, 60 * 60, state_.temperature_24h_min,
+                  state_.temperature_24h_max);
+            range(7 * 24 * 60 * 60, 6 * 60 * 60, state_.temperature_7d_min,
+                  state_.temperature_7d_max);
             state_.environment_valid = reading.valid;
         } else {
             state_.environment_valid = false;
@@ -200,14 +284,25 @@ private:
             now = tm_to_epoch(rtc);
         }
         auto& model = dormhub::Model::instance();
-        if (model.check_alarm(now, state_.local_time)) {
+        if (dormhub::scheduler::tick(now, state_.local_time)) {
             state_.alarm_ringing = true;
+            dormhub::audio::set_alarm(true);
             ESP_LOGI(kTag, "alarm triggered");
             dirty_ = true;
         }
-        const bool focus_active = model.state().focus.status == dormhub::FocusStatus::kRunning ||
-                                  model.state().focus.status == dormhub::FocusStatus::kBreak;
-        if (model.tick_focus(elapsed)) ESP_LOGI(kTag, "focus interval changed");
+        bool focus_active = false;
+        if (model.lock() == ESP_OK) {
+            focus_active = model.state().focus.status == dormhub::FocusStatus::kRunning ||
+                           model.state().focus.status == dormhub::FocusStatus::kBreak;
+            model.unlock();
+        }
+        if (dormhub::focus::tick(elapsed, now, state_.local_time)) {
+            ESP_LOGI(kTag, "focus interval changed");
+        }
+        const auto power_state = dormhub::power::update(
+            state_.battery_percent, state_.battery_valid, focus_active, state_.alarm_ringing);
+        std::snprintf(state_.power_state, sizeof(state_.power_state), "%s",
+                      dormhub::power::state_text(power_state));
         const int minute_key = state_.local_time.tm_yday * 1440 +
                                state_.local_time.tm_hour * 60 + state_.local_time.tm_min;
         if (minute_key != last_ui_minute_) {
@@ -219,32 +314,165 @@ private:
     }
 
     void handle_event(const dormhub::Event& event) {
+        if (event.type == dormhub::EventType::kStorageChanged) {
+            (void)dormhub::audio::apply_settings();
+            dirty_ = true;
+            return;
+        }
+        if (event.type == dormhub::EventType::kWebCommand) {
+            auto& model = dormhub::Model::instance();
+            time_t now = 0;
+            time(&now);
+            switch (event.flags) {
+                case 1: (void)model.toggle_next_task(); break;
+                case 2: (void)model.create_or_cancel_quick_alarm(now); break;
+                case 3: (void)dormhub::focus::toggle(); break;
+                case 4: (void)dormhub::focus::configure(dormhub::focus::Preset::kTwentyFiveFive); break;
+                case 5: (void)dormhub::focus::configure(dormhub::focus::Preset::kFiftyTen); break;
+                case 6: (void)dormhub::focus::abandon(); break;
+                case 7: (void)dormhub::storage::create_backup(state_.local_time); break;
+                case 8: {
+                    const time_t requested = static_cast<time_t>(event.value_u32);
+                    std::tm local{};
+                    localtime_r(&requested, &local);
+                    sync_system_clock(local);
+                    (void)dormhub::board::set_rtc(local);
+                    state_.local_time = local;
+                    state_.time_valid = true;
+                    break;
+                }
+                case 9: {
+                    auto settings = model.state().settings;
+                    settings.softap_enabled = 1;
+                    if (model.set_settings(settings) == ESP_OK) {
+                        ESP_LOGI(kTag, "BLE requested SoftAP mode; restarting");
+                        esp_restart();
+                    }
+                    break;
+                }
+                default: break;
+            }
+            (void)dormhub::storage::sync_model_files();
+            dirty_ = true;
+            return;
+        }
+        if (event.type == dormhub::EventType::kVoiceCommand) {
+            auto& model = dormhub::Model::instance();
+            time_t now = 0;
+            time(&now);
+            switch (event.value_u32) {
+                case 1: {
+                    const auto next = (static_cast<unsigned>(state_.page) + 1U) %
+                                      static_cast<unsigned>(dormhub::ui::Page::kCount);
+                    state_.page = static_cast<dormhub::ui::Page>(next);
+                    break;
+                }
+                case 2: state_.page = dormhub::ui::Page::kHome; break;
+                case 3: (void)dormhub::focus::toggle(); break;
+                case 4: (void)dormhub::focus::toggle(); break;
+                case 5: (void)dormhub::focus::abandon(); break;
+                case 6: (void)model.create_or_cancel_quick_alarm(now); break;
+                case 7:
+                    dormhub::scheduler::dismiss();
+                    dormhub::audio::set_alarm(false);
+                    state_.alarm_ringing = false;
+                    break;
+                case 8: (void)model.toggle_next_task(); break;
+                case 9:
+                case 10: {
+                    if (model.lock() == ESP_OK) {
+                        auto settings = model.state().settings;
+                        model.unlock();
+                        settings.muted = event.value_u32 == 9;
+                        (void)model.set_settings(settings);
+                        (void)dormhub::audio::apply_settings();
+                    }
+                    break;
+                }
+                case 11: (void)dormhub::storage::create_backup(state_.local_time); break;
+                default: break;
+            }
+            ESP_LOGI(kTag, "voice command: %s",
+                     dormhub::voice::command_text(static_cast<int>(event.value_u32)));
+            (void)dormhub::storage::sync_model_files();
+            dirty_ = true;
+            return;
+        }
         if (event.type != dormhub::EventType::kInput) return;
+        dormhub::power::notify_activity();
         const auto action = static_cast<dormhub::board::InputAction>(event.value_u32);
         auto& model = dormhub::Model::instance();
-        if (action == dormhub::board::InputAction::kPrimary) {
-            if (state_.alarm_ringing) {
+        if (state_.alarm_ringing) {
+            if (action == dormhub::board::InputAction::kNext) {
+                time_t now = 0;
+                time(&now);
+                (void)dormhub::scheduler::snooze(now);
                 state_.alarm_ringing = false;
-                model.dismiss_alarm();
-            } else if (state_.page == dormhub::ui::Page::kTasks) {
+                dormhub::audio::set_alarm(false);
+            } else if (action == dormhub::board::InputAction::kMenu ||
+                       action == dormhub::board::InputAction::kVoiceStart ||
+                       action == dormhub::board::InputAction::kPrimary) {
+                dormhub::scheduler::dismiss();
+                state_.alarm_ringing = false;
+                dormhub::audio::set_alarm(false);
+            }
+            dirty_ = true;
+            return;
+        }
+        if (action == dormhub::board::InputAction::kVoiceStart) {
+            (void)dormhub::voice::start_push_to_talk();
+            dirty_ = true;
+            return;
+        }
+        if (action == dormhub::board::InputAction::kVoiceStop) {
+            dormhub::voice::stop_push_to_talk();
+            dirty_ = true;
+            return;
+        }
+        if (action == dormhub::board::InputAction::kPrimary) {
+            if (state_.page == dormhub::ui::Page::kTasks) {
                 (void)model.toggle_next_task();
-            } else if (state_.page == dormhub::ui::Page::kAlarm) {
+            } else if (state_.page == dormhub::ui::Page::kTools) {
                 time_t now = 0;
                 time(&now);
                 (void)model.create_or_cancel_quick_alarm(now);
             } else if (state_.page == dormhub::ui::Page::kFocus) {
-                (void)model.toggle_focus();
-            } else if (state_.page == dormhub::ui::Page::kTimetable &&
-                       model.state().course_count > 0) {
-                selected_course_ = static_cast<uint8_t>(
-                    (selected_course_ + 1U) % model.state().course_count);
+                (void)dormhub::focus::toggle();
+            } else if (state_.page == dormhub::ui::Page::kTimetable) {
+                if (model.lock() == ESP_OK) {
+                    if (model.state().course_count > 0) {
+                        selected_course_ = static_cast<uint8_t>(
+                            (selected_course_ + 1U) % model.state().course_count);
+                    }
+                    model.unlock();
+                }
+            } else if (state_.page == dormhub::ui::Page::kReader &&
+                       state_.reader_file[0] != '\0') {
+                uint32_t next_offset = 0;
+                bool eof = false;
+                if (dormhub::storage::read_page(state_.reader_file, state_.reader_offset,
+                                                state_.reader_excerpt,
+                                                sizeof(state_.reader_excerpt),
+                                                &next_offset, &eof) == ESP_OK) {
+                    state_.reader_offset = eof ? 0 : next_offset;
+                    (void)model.set_reader_progress(state_.reader_file,
+                                                    state_.reader_offset);
+                }
+            } else if (state_.page == dormhub::ui::Page::kSettings) {
+                if (model.lock() == ESP_OK) {
+                    auto settings = model.state().settings;
+                    model.unlock();
+                    settings.muted = settings.muted == 0;
+                    (void)model.set_settings(settings);
+                    (void)dormhub::audio::apply_settings();
+                }
             }
         } else if (action == dormhub::board::InputAction::kNext) {
             const auto next = (static_cast<unsigned>(state_.page) + 1U) %
                               static_cast<unsigned>(dormhub::ui::Page::kCount);
             state_.page = static_cast<dormhub::ui::Page>(next);
         } else if (action == dormhub::board::InputAction::kMenu) {
-            if (state_.page == dormhub::ui::Page::kFocus) (void)model.stop_focus();
+            if (state_.page == dormhub::ui::Page::kFocus) (void)dormhub::focus::abandon();
             state_.page = dormhub::ui::Page::kHome;
         }
         dirty_ = true;
@@ -252,16 +480,24 @@ private:
 
     void refresh_model_view() {
         auto& model = dormhub::Model::instance();
+        if (model.lock() != ESP_OK) return;
         const auto& persistent = model.state();
         const time_t now = tm_to_epoch(state_.local_time);
         state_.semester_week = model.semester_week(now);
-        const int course_index = model.next_course_index(state_.local_time, now);
-        state_.course_valid = course_index >= 0;
-        if (course_index >= 0) {
-            const auto& course = persistent.courses[course_index];
+        const dormhub::academic::CourseOccurrence next =
+            dormhub::academic::next_course(now, state_.local_time);
+        state_.course_valid = next.valid;
+        if (next.valid) {
+            const auto& course = next.course;
             std::snprintf(state_.course_name, sizeof(state_.course_name), "%s", course.name);
             std::snprintf(state_.course_room, sizeof(state_.course_room), "%s", course.room);
             state_.course_start_minute = course.start_minute;
+            state_.course_end_minute = course.end_minute;
+            state_.course_countdown_minutes = next.minutes_until;
+        } else {
+            state_.course_name[0] = '\0';
+            state_.course_room[0] = '\0';
+            state_.course_countdown_minutes = 0;
         }
         state_.schedule_count = persistent.course_count;
         if (persistent.course_count > 0) {
@@ -270,6 +506,7 @@ private:
             std::snprintf(state_.schedule_name, sizeof(state_.schedule_name), "%s", course.name);
             std::snprintf(state_.schedule_room, sizeof(state_.schedule_room), "%s", course.room);
             state_.schedule_start_minute = course.start_minute;
+            state_.schedule_end_minute = course.end_minute;
             state_.schedule_weekday = course.weekday;
             state_.schedule_position = selected_course_;
         }
@@ -279,17 +516,89 @@ private:
         }
         const int task_index = model.next_task_index();
         if (task_index >= 0) {
-            std::snprintf(state_.task_title, sizeof(state_.task_title), "%s",
-                          persistent.tasks[task_index].title);
+            const auto& task = persistent.tasks[task_index];
+            std::snprintf(state_.task_title, sizeof(state_.task_title), "%s", task.title);
+            constexpr const char* task_types[]{"待办", "作业", "考试", "日程"};
+            const auto type = static_cast<unsigned>(task.type);
+            std::snprintf(state_.task_type, sizeof(state_.task_type), "%s",
+                          type < 4 ? task_types[type] : "任务");
+            state_.task_due_epoch = task.due_epoch;
+        } else {
+            state_.task_title[0] = '\0';
+            state_.task_type[0] = '\0';
+            state_.task_due_epoch = 0;
         }
-        state_.quick_alarm_enabled = persistent.alarm_count > 0 &&
-                                     persistent.alarms[0].enabled != 0;
-        state_.quick_alarm_epoch = persistent.alarm_count > 0
-                                       ? persistent.alarms[0].one_shot_epoch : 0;
+        state_.exam_valid = false;
+        int64_t nearest_exam = 0;
+        for (uint8_t i = 0; i < persistent.task_count; ++i) {
+            const auto& task = persistent.tasks[i];
+            if (task.type != dormhub::TaskType::kExam ||
+                task.status != dormhub::TaskStatus::kOpen || task.due_epoch <= now) continue;
+            if (nearest_exam == 0 || task.due_epoch < nearest_exam) {
+                nearest_exam = task.due_epoch;
+                std::snprintf(state_.exam_title, sizeof(state_.exam_title), "%s", task.title);
+                state_.exam_valid = true;
+            }
+        }
+        state_.exam_days = state_.exam_valid
+                               ? static_cast<int16_t>((nearest_exam - now + 86399) / 86400)
+                               : 0;
+        state_.alarm_count = 0;
+        for (uint8_t i = 0; i < persistent.alarm_count; ++i) {
+            if (persistent.alarms[i].enabled != 0) ++state_.alarm_count;
+        }
+        state_.quick_alarm_enabled = false;
+        state_.quick_alarm_epoch = 0;
+        for (uint8_t i = 0; i < persistent.alarm_count; ++i) {
+            if (std::strcmp(persistent.alarms[i].title, "快速闹钟") == 0) {
+                state_.quick_alarm_enabled = persistent.alarms[i].enabled != 0;
+                state_.quick_alarm_epoch = persistent.alarms[i].one_shot_epoch;
+                break;
+            }
+        }
         state_.focus_remaining_seconds = persistent.focus.remaining_seconds;
         state_.focus_today_seconds = persistent.focus.today_focus_seconds;
         state_.focus_cycles = persistent.focus.completed_cycles;
         state_.focus_status = static_cast<uint8_t>(persistent.focus.status);
+        std::snprintf(state_.focus_subject, sizeof(state_.focus_subject), "%s",
+                      persistent.focus.subject);
+        state_.open_dorm_items = 0;
+        state_.dorm_title[0] = '\0';
+        for (uint8_t i = 0; i < persistent.dorm_item_count; ++i) {
+            if (persistent.dorm_items[i].completed != 0) continue;
+            if (state_.dorm_title[0] == '\0') {
+                std::snprintf(state_.dorm_title, sizeof(state_.dorm_title), "%s",
+                              persistent.dorm_items[i].title);
+            }
+            ++state_.open_dorm_items;
+        }
+        state_.volume_percent = persistent.settings.volume_percent;
+        state_.muted = persistent.settings.muted != 0;
+        state_.do_not_disturb = persistent.settings.do_not_disturb != 0;
+        state_.softap_enabled = persistent.settings.softap_enabled != 0;
+        state_.microphone_active = dormhub::voice::listening();
+        std::snprintf(state_.softap_ssid, sizeof(state_.softap_ssid), "%s",
+                      dormhub::web::access_point_ssid());
+        std::snprintf(state_.power_state, sizeof(state_.power_state), "%s",
+                      dormhub::power::state_text(dormhub::power::current()));
+        if (state_.reader_file[0] == '\0') {
+            dormhub::storage::ReaderEntry entries[1]{};
+            if (dormhub::storage::list_reader_files(entries, 1) > 0) {
+                std::snprintf(state_.reader_file, sizeof(state_.reader_file), "%s", entries[0].name);
+                state_.reader_offset = std::strcmp(persistent.reader.recent_path,
+                                                   entries[0].name) == 0
+                                           ? persistent.reader.byte_offset : 0;
+            }
+        }
+        model.unlock();
+        if (state_.reader_file[0] != '\0' && state_.reader_excerpt[0] == '\0') {
+            uint32_t next_offset = 0;
+            bool eof = false;
+            (void)dormhub::storage::read_page(state_.reader_file, state_.reader_offset,
+                                              state_.reader_excerpt,
+                                              sizeof(state_.reader_excerpt),
+                                              &next_offset, &eof);
+        }
     }
 
     dormhub::ui::DashboardState state_{};
@@ -301,12 +610,12 @@ private:
 }  // namespace
 
 extern "C" void app_main(void) {
-    ESP_LOGI(kTag, "DormHub Phase 1 booting");
+    ESP_LOGI(kTag, "DormHub full firmware booting");
     auto& event_bus = dormhub::EventBus::instance();
     ESP_ERROR_CHECK(event_bus.initialize());
     ESP_ERROR_CHECK(dormhub::initialize_platform());
     Application application;
     ESP_ERROR_CHECK(application.initialize());
-    ESP_LOGI(kTag, "Phase 1 ready: offline home/schedule/tasks/alarm/focus");
+    ESP_LOGI(kTag, "DormHub ready: UI/domain/audio/voice/Web/BLE/OTA");
     application.run();
 }

@@ -22,13 +22,17 @@ height_(height)
 {
     esp_err_t        ret;
     spi_bus_config_t buscfg   = {};
-    int              transfer = width_ * height_;
+    // The monochrome panel sends one bit per pixel.  Sizing the SPI DMA pool
+    // for one byte per pixel reserved far more internal RAM than any transfer
+    // can use and starved the Wi-Fi/BLE coexistence stacks.
+    const int        pixel_count = width_ * height_;
+    const int        transfer_bytes = pixel_count >> 3;
     buscfg.miso_io_num                   = -1;
     buscfg.mosi_io_num                   = mosi;
     buscfg.sclk_io_num                   = scl;
     buscfg.quadwp_io_num                 = -1;
     buscfg.quadhd_io_num                 = -1;
-    buscfg.max_transfer_sz               = transfer;
+    buscfg.max_transfer_sz               = transfer_bytes;
     ret                                  = spi_bus_initialize(spihost, &buscfg, SPI_DMA_CH_AUTO);
     ESP_ERROR_CHECK(ret);
 
@@ -39,7 +43,7 @@ height_(height)
     io_config.lcd_cmd_bits = 8;
     io_config.lcd_param_bits = 8;
     io_config.spi_mode = 0;
-    io_config.trans_queue_depth = 10;
+    io_config.trans_queue_depth = 2;
 
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)spihost, &io_config, &io_handle));
 
@@ -59,13 +63,13 @@ height_(height)
 
     Set_ResetIOLevel(1);
 
-    DisplayLen                = transfer >> 3; //(1byte 8ipex)
+    DisplayLen                = transfer_bytes; //(1 byte per 8 pixels)
     DispBuffer                = (uint8_t *) heap_caps_malloc(DisplayLen, MALLOC_CAP_SPIRAM);
     assert(DispBuffer);
 
 #if (AlgorithmOptimization == 3)
-	PixelIndexLUT = (uint16_t (*)[300])heap_caps_malloc(transfer * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-	PixelBitLUT   = (uint8_t (*)[300])heap_caps_malloc(transfer * sizeof(uint8_t), MALLOC_CAP_SPIRAM);
+	PixelIndexLUT = (uint16_t (*)[300])heap_caps_malloc(pixel_count * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+	PixelBitLUT   = (uint8_t (*)[300])heap_caps_malloc(pixel_count * sizeof(uint8_t), MALLOC_CAP_SPIRAM);
     assert(PixelIndexLUT);
     assert(PixelBitLUT);
     if(width_ == 400) {

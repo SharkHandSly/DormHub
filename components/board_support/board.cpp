@@ -111,7 +111,9 @@ void button_task(void*) {
             if (stable_pressed) {
                 pressed_at = now;
                 long_sent = false;
-            } else if (!long_sent) {
+            } else if (long_sent) {
+                publish_input(InputAction::kVoiceStop);
+            } else {
                 if (waiting_second_click && now - first_release_at <= kDoubleClickUs) {
                     waiting_second_click = false;
                     publish_input(InputAction::kPrimary);
@@ -124,7 +126,7 @@ void button_task(void*) {
         if (stable_pressed && !long_sent && now - pressed_at >= kLongPressUs) {
             waiting_second_click = false;
             long_sent = true;
-            publish_input(InputAction::kMenu);
+            publish_input(InputAction::kVoiceStart);
         }
         if (waiting_second_click && now - first_release_at > kDoubleClickUs) {
             waiting_second_click = false;
@@ -345,6 +347,19 @@ esp_err_t read_battery(BatteryReading& value) {
 }
 
 bool sd_mounted() { return s_sd_mounted; }
+
+esp_err_t sd_lock(uint32_t timeout_ms) {
+    if (!s_sd_mounted || s_sd_mutex == nullptr) return ESP_ERR_NOT_FOUND;
+    return xSemaphoreTake(s_sd_mutex, pdMS_TO_TICKS(timeout_ms)) == pdTRUE
+               ? ESP_OK
+               : ESP_ERR_TIMEOUT;
+}
+
+void sd_unlock() {
+    if (s_sd_mutex != nullptr) xSemaphoreGive(s_sd_mutex);
+}
+
+const char* sd_mount_path() { return "/sdcard"; }
 
 esp_err_t sd_read_test() {
     if (!s_sd_mounted || s_sd_card == nullptr) return ESP_ERR_NOT_FOUND;

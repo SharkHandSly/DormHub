@@ -1,27 +1,53 @@
 # DormHub
 
-面向 Waveshare ESP32-S3-RLCD-4.2 的离线优先宿舍桌面助手。当前固件已到
-**Phase 1**：实体板可显示时间、温湿度、电量、课表、任务、快速闹钟和番茄钟。
-界面使用简体中文，并内置离线精简中文字库。
+DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面助手。固件使用 ESP-IDF 5.5.1、C++17 和 LVGL 9.4，覆盖课表、统一任务、闹钟、专注、环境趋势、宿舍工具、资料阅读、本地音频、按键语音、本地 Web 管理、BLE、双分区 OTA、备份与故障恢复。
 
-## 使用
+## 设备操作
 
-设备只有一个 `KEY` 也能完成 Phase 1 操作：
+设备界面固定为八页：首页、课表、任务、专注、环境、工具、阅读、设置。
 
-- 单击：切换 Home / Timetable / Tasks / Alarm / Pomodoro 页面。
-- 双击：执行页面主操作（浏览下一门课、完成任务、创建/取消一分钟快速闹钟、
-  启停番茄钟、关闭响铃提示）。
-- 长按：返回首页；在番茄钟页会同时停止本轮计时。
+- 单击 KEY：切换页面；响铃时贪睡。
+- 双击 KEY：执行当前页主操作，如浏览课程、完成任务、启停专注、创建快速闹钟或阅读翻页。
+- 长按 KEY：返回首页；响铃时关闭闹钟。
+- 按住 KEY 约 0.8 秒：开始离线按键语音，松开后识别。设备不会持续监听，也不会保存原始录音。
 
-主功能完全离线。RTC、课程、任务、闹钟和番茄钟状态使用带版本及 CRC 的 NVS
-结构保存；没有 SD 卡时会显示降级状态并继续启动。
+首页按“响铃 → 正在专注 → 两小时内课程 → 考试 → 待办 → 环境”显示当前最重要信息。完整 CJK 字库用于用户导入的课程、任务和文档名称，避免中文显示为方框。
 
-## 固定版本与构建
+## 数据与功能
 
-- ESP-IDF：`v5.5.1`
-- C++：C++17，禁用 exceptions / RTTI
+- 课表：学期起止、教学周、单双周、教室、教师、课前提醒、停课、调课和补课。
+- 任务：待办、作业、考试、日程统一模型，包含课程、截止、提醒、优先级和重复规则；Web 端提供今天、明天和本周视图。
+- 闹钟：一次性、工作日、周末、每天、普通、午休、考试、渐强音量、贪睡和免打扰。
+- 专注：25/5、50/10、自定义科目与时长、暂停、放弃、完成轮次和 7 天统计。
+- 环境：SHTC3 温湿度、露点、舒适度、5 分钟采样、24 小时与 7 天趋势；SD 卡保存 CSV。
+- 本地资料：读取 `/sdcard/assets/books` 中的 UTF-8 TXT/Markdown，按 UTF-8 边界分页并保存进度。
+- 本地音频：播放 `/sdcard/assets/audio` 中的 16-bit PCM WAV 或 MP3；Web 页面可列出、播放和停止。
+- 宿舍工具：共享物品、费用、值日等定长离线事项模型。
+
+## 本地管理
+
+设备启动 SoftAP 后访问 `http://192.168.4.1`。默认管理密码是 `dormhub42`，应在首次配置后修改。页面和 API 全部嵌入固件，不使用 CDN；支持课表、调停课、任务筛选、闹钟类型、自定义专注、音频、设置、完整 JSON 导入导出、SD 备份和手机校时。可选校园 Wi-Fi 使用 APSTA，不影响离线核心功能。
+
+BLE 服务仅广播本地状态和接收固定编号命令，不传输隐私数据。受 ESP32-S3 内部 DMA 内存限制，显示、ESP-SR、SoftAP 和 BLE 无法四者同时稳定运行：固件启动时按设置在 SoftAP 与 BLE 之间二选一，默认启用 SoftAP；修改设置后重启生效。BLE 模式下向控制特征写入单字节 `12` 会重新启用 SoftAP 并自动重启，避免失去管理入口。离线中文语音支持下一页、返回首页、开始/暂停/结束专注、创建/关闭闹钟、完成任务、静音/取消静音和备份数据。
+
+## 存储、升级与可靠性
+
+- NVS 数据带 schema、CRC 和旧版迁移；写入前校验所有数量、枚举、字符串及时间范围。
+- 内置 FAT 与 SD 文件使用临时文件、同步和原子重命名；启动时恢复残留临时文件。
+- SD 目录包括 `config`、`data`、`assets/books`、`assets/audio`、`backup` 和 `logs`。
+- 16 MB Flash 使用两个 4 MB OTA 应用分区、3 MB ESP-SR 模型分区、内部存储和 coredump 分区。
+- `/sdcard/update.bin` 可离线升级，健康启动后才确认新镜像；异常启动由 bootloader 回滚。
+- 看门狗、崩溃转储、低电量保存、无 SD/RTC/传感器/音频的降级启动均已启用。
+
+## 固定版本与完全离线构建
+
+- ESP-IDF：5.5.1
 - 目标：ESP32-S3-WROOM-1-N16R8（16 MB Flash / 8 MB PSRAM）
-- LVGL：`9.4.0`（源码快照随仓库保存）
+- C++：C++17，禁用 exceptions / RTTI
+- LVGL：9.4.0
+- ESP-SR：2.5.1，中文 MultiNet 7 模型
+
+所有必需组件、模型和字体均已随仓库固定，可在没有网络的环境中 fullclean 后构建：
 
 ```bash
 source /path/to/esp-idf-v5.5.1/export.sh
@@ -29,17 +55,15 @@ source /path/to/esp-idf-v5.5.1/export.sh
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-离线脚本会清理构建目录，并在禁用 ESP-IDF 组件管理器的情况下重新构建。生成的
-`build/` 和 `sdkconfig` 不提交到 Git。
+烧录命令会同时写入 bootloader、分区表、OTA 初始数据、主固件和 `srmodels.bin`。USB 直接烧录与 SD OTA 都保留回滚能力。
 
 ## 模块边界
 
-- `board_support`：共用 I²C、PCF85063 RTC、SHTC3、电池 ADC、KEY 和 SDMMC。
-- `dormhub_domain`：定长课表/任务/闹钟/番茄钟模型与 NVS 持久化。
-- `dormhub_core`：静态 FreeRTOS 事件队列。
-- `dormhub_ui`：只消费应用快照，不直接访问硬件。
-- `board_display` / `ui_port`：RLCD、LVGL 生命周期与线程锁。
+- `board_support` / `board_display` / `ui_port`：共享 I²C、RTC、SHTC3、电池、KEY、SDMMC、RLCD 和 LVGL。
+- `dormhub_domain` / `dormhub_academic`：持久化领域模型、教学周、单双周和课程例外计算。
+- `dormhub_scheduler` / `dormhub_focus` / `dormhub_environment`：闹钟与提醒、专注状态机、环境采样及趋势。
+- `dormhub_audio` / `dormhub_voice`：ES8311、ES7210、WAV/MP3 与按键离线识别。
+- `dormhub_storage` / `dormhub_web` / `dormhub_ble` / `dormhub_ota`：文件、管理界面、BLE 和升级。
+- `dormhub_core` / `dormhub_power` / `dormhub_ui`：静态事件总线、电源状态和八页中文 UI。
 
-板测状态见 [`docs/STATUS.md`](docs/STATUS.md)，上游来源见
-[`docs/UPSTREAM.md`](docs/UPSTREAM.md)，第三方许可见
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+板测记录见 [`docs/STATUS.md`](docs/STATUS.md)，上游来源见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，第三方许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

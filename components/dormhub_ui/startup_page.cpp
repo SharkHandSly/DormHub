@@ -91,7 +91,9 @@ void create_page() {
     s_page = make_label(screen, 14, 57, &dormhub_zh_16);
     s_title = make_label(screen, 14, 83, &dormhub_zh_24);
     lv_obj_set_width(s_title, 372);
-    s_primary = make_label(screen, 14, 125, &dormhub_zh_24);
+    // Primary content is user-editable/imported. Use the complete CJK face so
+    // arbitrary Chinese course, task and document names never render as boxes.
+    s_primary = make_label(screen, 14, 125, &dormhub_zh_16);
     lv_obj_set_width(s_primary, 372);
     s_secondary = make_label(screen, 14, 163, &dormhub_zh_16);
     lv_obj_set_width(s_secondary, 372);
@@ -99,7 +101,7 @@ void create_page() {
     lv_obj_set_width(s_detail, 372);
     make_line(screen, 14, 249, 372, 2);
     s_footer = make_label(screen, 14, 264, &dormhub_zh_16);
-    lv_label_set_text(s_footer, "单击切页  双击操作  长按返回/停止");
+    lv_label_set_text(s_footer, "单击切页  双击操作  长按返回/语音");
 
     s_alarm_overlay = lv_obj_create(screen);
     style_base(s_alarm_overlay);
@@ -110,14 +112,19 @@ void create_page() {
     lv_obj_t* alarm = make_label(s_alarm_overlay, 110, 29, &dormhub_zh_24);
     lv_label_set_text(alarm, "闹钟提醒");
     lv_obj_t* help = make_label(s_alarm_overlay, 108, 83, &dormhub_zh_16);
-    lv_label_set_text(help, "双击关闭");
+    lv_label_set_text(help, "单击稍后提醒  长按关闭");
     lv_obj_add_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
 }
 
 const char* page_name(Page page) {
-    constexpr const char* names[]{"首页", "课表", "任务", "闹钟", "番茄钟"};
+    constexpr const char* names[]{"首页", "课表", "任务", "专注", "环境", "工具", "阅读", "设置"};
     const unsigned index = static_cast<unsigned>(page);
     return index < static_cast<unsigned>(Page::kCount) ? names[index] : "首页";
+}
+
+const char* weekday_name(int weekday) {
+    constexpr const char* days[]{"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    return weekday >= 0 && weekday < 7 ? days[weekday] : "星期未知";
 }
 
 const char* focus_name(uint8_t status) {
@@ -136,7 +143,7 @@ esp_err_t initialize() {
                         "Timed out waiting for LVGL lock");
     create_page();
     UiPort_Unlock();
-    ESP_LOGI(kTag, "DormHub Phase 1 interface created");
+    ESP_LOGI(kTag, "DormHub eight-page Chinese interface created");
     return ESP_OK;
 }
 
@@ -147,9 +154,10 @@ esp_err_t update(const DashboardState& state) {
                         "Timed out waiting for LVGL lock");
     char text[160]{};
     if (state.time_valid) {
-        std::snprintf(text, sizeof(text), "%02d:%02d  %02d/%02d",
+        std::snprintf(text, sizeof(text), "%02d:%02d  %d月%d日 %s",
                       state.local_time.tm_hour, state.local_time.tm_min,
-                      state.local_time.tm_mon + 1, state.local_time.tm_mday);
+                      state.local_time.tm_mon + 1, state.local_time.tm_mday,
+                      weekday_name(state.local_time.tm_wday));
     } else {
         std::snprintf(text, sizeof(text), "--:--  时钟异常");
     }
@@ -171,19 +179,49 @@ esp_err_t update(const DashboardState& state) {
 
     switch (state.page) {
         case Page::kHome:
-            lv_label_set_text(s_title, "下一节课");
-            lv_label_set_text(s_primary, state.course_valid ? state.course_name : "暂无课程");
-            if (state.course_valid) {
-                std::snprintf(text, sizeof(text), "%02u:%02u  地点 %s",
-                              state.course_start_minute / 60,
-                              state.course_start_minute % 60, state.course_room);
+            if (state.alarm_ringing) {
+                lv_label_set_text(s_title, "闹钟正在提醒");
+                lv_label_set_text(s_primary, "请起床 / 请处理提醒");
+                lv_label_set_text(s_secondary, "单击稍后提醒，长按关闭");
+            } else if (state.focus_status == 1 || state.focus_status == 3) {
+                lv_label_set_text(s_title, state.focus_status == 1 ? "正在专注" : "正在休息");
+                std::snprintf(text, sizeof(text), "%s  %02lu:%02lu", state.focus_subject,
+                              static_cast<unsigned long>(state.focus_remaining_seconds / 60),
+                              static_cast<unsigned long>(state.focus_remaining_seconds % 60));
+                lv_label_set_text(s_primary, text);
+                lv_label_set_text(s_secondary, "保持节奏，完成当前阶段");
+            } else if (state.course_valid && state.course_countdown_minutes <= 120) {
+                lv_label_set_text(s_title, "下一节课");
+                lv_label_set_text(s_primary, state.course_name);
+                std::snprintf(text, sizeof(text), "%02u:%02u-%02u:%02u  %s  还有%ld分钟",
+                              state.course_start_minute / 60, state.course_start_minute % 60,
+                              state.course_end_minute / 60, state.course_end_minute % 60,
+                              state.course_room, static_cast<long>(state.course_countdown_minutes));
+                lv_label_set_text(s_secondary, text);
+            } else if (state.exam_valid) {
+                lv_label_set_text(s_title, "考试倒计时");
+                lv_label_set_text(s_primary, state.exam_title);
+                std::snprintf(text, sizeof(text), "还有 %d 天", state.exam_days);
+                lv_label_set_text(s_secondary, text);
+            } else if (state.open_tasks > 0) {
+                lv_label_set_text(s_title, "今日待办");
+                lv_label_set_text(s_primary, state.task_title);
+                std::snprintf(text, sizeof(text), "%s  剩余 %u 项", state.task_type, state.open_tasks);
+                lv_label_set_text(s_secondary, text);
             } else {
-                std::snprintf(text, sizeof(text), "当前课表空闲");
+                lv_label_set_text(s_title, "宿舍环境");
+                std::snprintf(text, sizeof(text), "%ld.%02ld°C  %lu%%RH  %s",
+                              static_cast<long>(state.temperature_centi_c / 100),
+                              static_cast<long>(std::abs(state.temperature_centi_c % 100)),
+                              static_cast<unsigned long>(state.humidity_centi_percent / 100),
+                              state.comfort);
+                lv_label_set_text(s_primary, text);
+                lv_label_set_text(s_secondary, "当前没有紧急事项");
             }
-            lv_label_set_text(s_secondary, text);
-            std::snprintf(text, sizeof(text), "待办 %u 项  |  今日专注 %lu 分钟",
-                          state.open_tasks,
-                          static_cast<unsigned long>(state.focus_today_seconds / 60));
+            std::snprintf(text, sizeof(text), "待办%u  闹钟%u  今日专注%lu分钟  %s",
+                          state.open_tasks, state.alarm_count,
+                          static_cast<unsigned long>(state.focus_today_seconds / 60),
+                          state.power_state);
             lv_label_set_text(s_detail, text);
             break;
         case Page::kTimetable:
@@ -193,11 +231,12 @@ esp_err_t update(const DashboardState& state) {
             lv_label_set_text(s_title, text);
             lv_label_set_text(s_primary, state.schedule_count > 0 ? state.schedule_name : "暂无课程");
             if (state.schedule_count > 0) {
-                constexpr const char* days[]{"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
-                const char* day = state.schedule_weekday < 7 ? days[state.schedule_weekday] : "---";
-                std::snprintf(text, sizeof(text), "%s %02u:%02u  教室 %s", day,
+                const char* day = weekday_name(state.schedule_weekday);
+                std::snprintf(text, sizeof(text), "%s %02u:%02u-%02u:%02u  教室 %s", day,
                               state.schedule_start_minute / 60,
-                              state.schedule_start_minute % 60, state.schedule_room);
+                              state.schedule_start_minute % 60,
+                              state.schedule_end_minute / 60,
+                              state.schedule_end_minute % 60, state.schedule_room);
             } else {
                 std::snprintf(text, sizeof(text), "离线课表已就绪");
             }
@@ -205,29 +244,12 @@ esp_err_t update(const DashboardState& state) {
             lv_label_set_text(s_detail, "双击浏览全部课程");
             break;
         case Page::kTasks:
-            lv_label_set_text(s_title, "下一项任务");
+            lv_label_set_text(s_title, "任务 / 作业 / 考试 / 日程");
             lv_label_set_text(s_primary, state.open_tasks > 0 ? state.task_title : "全部任务已完成");
-            std::snprintf(text, sizeof(text), "剩余 %u 项", state.open_tasks);
+            std::snprintf(text, sizeof(text), "%s  剩余 %u 项", state.task_type, state.open_tasks);
             lv_label_set_text(s_secondary, text);
             lv_label_set_text(s_detail, "双击切换任务状态");
             break;
-        case Page::kAlarm: {
-            lv_label_set_text(s_title, "快速闹钟");
-            if (state.quick_alarm_enabled) {
-                const time_t alarm_time = static_cast<time_t>(state.quick_alarm_epoch);
-                std::tm alarm_local{};
-                localtime_r(&alarm_time, &alarm_local);
-                std::snprintf(text, sizeof(text), "%02d:%02d", alarm_local.tm_hour,
-                              alarm_local.tm_min);
-                lv_label_set_text(s_primary, text);
-                lv_label_set_text(s_secondary, "已启用");
-            } else {
-                lv_label_set_text(s_primary, "+ 1 分钟");
-                lv_label_set_text(s_secondary, "未启用");
-            }
-            lv_label_set_text(s_detail, "双击创建或取消");
-            break;
-        }
         case Page::kFocus:
             lv_label_set_text(s_title, focus_name(state.focus_status));
             std::snprintf(text, sizeof(text), "%02lu:%02lu",
@@ -237,7 +259,67 @@ esp_err_t update(const DashboardState& state) {
             std::snprintf(text, sizeof(text), "完成 %u 轮  |  今日 %lu 分钟", state.focus_cycles,
                           static_cast<unsigned long>(state.focus_today_seconds / 60));
             lv_label_set_text(s_secondary, text);
-            lv_label_set_text(s_detail, "双击开始/暂停  |  长按停止");
+            std::snprintf(text, sizeof(text), "科目 %s  |  双击开始/暂停", state.focus_subject);
+            lv_label_set_text(s_detail, text);
+            break;
+        case Page::kEnvironment:
+            lv_label_set_text(s_title, "温湿度与舒适度");
+            std::snprintf(text, sizeof(text), "%ld.%02ld°C  %lu.%02lu%%RH",
+                          static_cast<long>(state.temperature_centi_c / 100),
+                          static_cast<long>(std::abs(state.temperature_centi_c % 100)),
+                          static_cast<unsigned long>(state.humidity_centi_percent / 100),
+                          static_cast<unsigned long>(state.humidity_centi_percent % 100));
+            lv_label_set_text(s_primary, state.environment_valid ? text : "传感器暂不可用");
+            std::snprintf(text, sizeof(text), "露点 %ld.%02ld°C  %s",
+                          static_cast<long>(state.dewpoint_centi_c / 100),
+                          static_cast<long>(std::abs(state.dewpoint_centi_c % 100)), state.comfort);
+            lv_label_set_text(s_secondary, text);
+            std::snprintf(text, sizeof(text), "24小时 %ld.%02ld~%ld.%02ld°C  7天 %ld.%02ld~%ld.%02ld°C",
+                          static_cast<long>(state.temperature_24h_min / 100),
+                          static_cast<long>(std::abs(state.temperature_24h_min % 100)),
+                          static_cast<long>(state.temperature_24h_max / 100),
+                          static_cast<long>(std::abs(state.temperature_24h_max % 100)),
+                          static_cast<long>(state.temperature_7d_min / 100),
+                          static_cast<long>(std::abs(state.temperature_7d_min % 100)),
+                          static_cast<long>(state.temperature_7d_max / 100),
+                          static_cast<long>(std::abs(state.temperature_7d_max % 100)));
+            lv_label_set_text(s_detail, text);
+            break;
+        case Page::kTools:
+            lv_label_set_text(s_title, "宿舍工具与闹钟");
+            lv_label_set_text(s_primary, state.open_dorm_items > 0 ? state.dorm_title : "宿舍事项已完成");
+            std::snprintf(text, sizeof(text), "宿舍事项 %u  |  闹钟 %u", state.open_dorm_items,
+                          state.alarm_count);
+            lv_label_set_text(s_secondary, text);
+            if (state.quick_alarm_enabled) {
+                const time_t alarm_time = static_cast<time_t>(state.quick_alarm_epoch);
+                std::tm alarm_local{};
+                localtime_r(&alarm_time, &alarm_local);
+                std::snprintf(text, sizeof(text), "快速闹钟 %02d:%02d，双击取消",
+                              alarm_local.tm_hour, alarm_local.tm_min);
+            } else {
+                std::snprintf(text, sizeof(text), "双击创建1分钟快速闹钟");
+            }
+            lv_label_set_text(s_detail, text);
+            break;
+        case Page::kReader:
+            lv_label_set_text(s_title, state.reader_file[0] != '\0' ? state.reader_file : "本地资料阅读");
+            lv_label_set_text(s_primary, state.reader_excerpt[0] != '\0' ? state.reader_excerpt : "未找到TXT/Markdown文档");
+            std::snprintf(text, sizeof(text), "阅读位置 %lu 字节", static_cast<unsigned long>(state.reader_offset));
+            lv_label_set_text(s_secondary, text);
+            lv_label_set_text(s_detail, "文档放入SD卡 /assets/books，双击翻页");
+            break;
+        case Page::kSettings:
+            lv_label_set_text(s_title, "设备设置");
+            std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
+                          state.muted ? "静音" : "有声");
+            lv_label_set_text(s_primary, text);
+            std::snprintf(text, sizeof(text), "免打扰%s  本地管理%s", state.do_not_disturb ? "开启" : "关闭",
+                          state.softap_enabled ? "开启" : "关闭");
+            lv_label_set_text(s_secondary, text);
+            std::snprintf(text, sizeof(text), "%s  192.168.4.1  麦克风%s", state.softap_ssid,
+                          state.microphone_active ? "使用中" : "关闭");
+            lv_label_set_text(s_detail, text);
             break;
         default:
             break;

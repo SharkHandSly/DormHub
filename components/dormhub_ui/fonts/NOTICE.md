@@ -7,6 +7,6 @@ The source font and these generated glyph data are distributed under the
 Apache License 2.0. A complete license copy is retained at
 [`../../board_display/LICENSE`](../../board_display/LICENSE).
 
-The generated subsets contain only ASCII and the Chinese characters used by
-the DormHub Phase 1 interface. Recreate them with
+The generated subsets contain ASCII and the Chinese characters used by the
+complete DormHub device interface. Recreate them with
 `scripts/generate-ui-fonts.sh`.

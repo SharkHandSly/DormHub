@@ -13,6 +13,6 @@ fi
 
 idf.py fullclean
 
-# All Phase 1 dependencies are vendored. Disabling the manager makes an
+# All production dependencies and speech models are vendored. Disabling the manager makes an
 # accidental network dependency fail instead of being silently fetched.
 IDF_COMPONENT_MANAGER=0 idf.py build

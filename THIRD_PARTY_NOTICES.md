@@ -4,8 +4,9 @@
 
 - Source: https://github.com/waveshareteam/ESP32-S3-RLCD-4.2
 - Pinned commit: `eb1f63427d735a22b9c30e22fa63ebddae1834d3`
-- Local paths: `components/board_display/`, `components/ui_port/`; hardware pin and
-  protocol reference for `components/board_support/`
+- Local paths: `components/board_display/`, `components/ui_port/`,
+  `components/codec_board/`; hardware pin and protocol reference for
+  `components/board_support/`
 - License: Apache License 2.0; license copies are kept in both component directories.
 - DormHub changes: component boundaries, bounded pixel access, synchronous DMA completion,
   error propagation, and ownership of display/LVGL resources.
@@ -27,5 +28,20 @@
 - License: Apache License 2.0
 - Local paths: `components/dormhub_ui/fonts/dormhub_zh_16.c` and
   `components/dormhub_ui/fonts/dormhub_zh_24.c`
-- DormHub change: generated 1-bit subsets containing ASCII and only the Simplified Chinese
-  characters used by the Phase 1 interface.
+- DormHub change: the 16 px face contains the complete CJK ranges used for dynamic/imported
+  content; the 24 px face is a compact static-heading subset.
+
+## Espressif audio and offline speech components
+
+- Components: `esp_codec_dev` 1.4.0, `esp-sr` 2.5.1, `esp-dsp` 1.8.0 and `dl_fft` 0.6.0.
+- Sources: the Espressif Component Registry and their corresponding official GitHub projects.
+- Local paths: `components/esp_codec_dev/`, `components/esp-sr/`,
+  `components/espressif__esp-dsp/`, `components/espressif__dl_fft/`.
+- Licenses: retained in each vendored component. The ESP-SR snapshot is trimmed to the
+  ESP32-S3 libraries and selected Chinese MultiNet model needed by DormHub.
+
+## dr_mp3
+
+- Source: https://github.com/mackron/dr_libs/blob/master/dr_mp3.h
+- Local path: `components/dormhub_audio/third_party/dr_mp3.h`
+- License: dual public-domain or MIT-0 terms embedded in the source header.

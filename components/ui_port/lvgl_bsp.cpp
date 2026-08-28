@@ -126,7 +126,7 @@ esp_err_t UiPort_Init() {
         "Failed to start LVGL tick timer");
 
     const BaseType_t task_created = xTaskCreatePinnedToCore(
-        lvgl_task, "lvgl", 8 * 1024, nullptr, 5, nullptr, 0);
+        lvgl_task, "lvgl", 6 * 1024, nullptr, 5, nullptr, 0);
     ESP_RETURN_ON_FALSE(task_created == pdPASS, ESP_ERR_NO_MEM, kTag,
                         "Failed to create LVGL task");
     ESP_LOGI(kTag, "LVGL 9.4.0 initialized at %dx%d", kWidth, kHeight);

@@ -28,6 +28,8 @@ enum class InputAction : uint8_t {
     kRotateRight,
     kRotaryPress,
     kRotaryLongPress,
+    kVoiceStart,
+    kVoiceStop,
 };
 
 esp_err_t initialize();
@@ -37,5 +39,8 @@ esp_err_t read_environment(EnvironmentReading& value);
 esp_err_t read_battery(BatteryReading& value);
 bool sd_mounted();
 esp_err_t sd_read_test();
+esp_err_t sd_lock(uint32_t timeout_ms);
+void sd_unlock();
+const char* sd_mount_path();
 
 }  // namespace dormhub::board
