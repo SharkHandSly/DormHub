@@ -12,7 +12,8 @@ symbols='首页课表任务闹钟番茄钟准备开始专注中已暂停休息�
 for size in 16 24; do
     npx --yes lv_font_conv \
         --size "$size" --bpp 1 --format lvgl --no-kerning \
-        --font "$font_source" --range 0x20-0x7e --symbols "$symbols" \
+        --font "$font_source" --symbols "$symbols" \
+        --lv-fallback "lv_font_montserrat_${size}" \
         --lv-include lvgl.h --lv-font-name "dormhub_zh_${size}" \
         --output "components/dormhub_ui/fonts/dormhub_zh_${size}.c"
 done

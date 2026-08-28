@@ -29,6 +29,33 @@ lv_obj_t* s_detail;
 lv_obj_t* s_footer;
 lv_obj_t* s_alarm_overlay;
 
+bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
+    constexpr uint32_t required_glyphs[]{
+        '0', ':', '/', '%', 'C', 'B', '|', '-', '+',
+        0x4e00,  // 一
+        0x4e0b,  // 下
+        0x4eca,  // 今
+        0x529e,  // 办
+        0x5206,  // 分
+        0x5f85,  // 待
+        0x65e5,  // 日
+        0x8282,  // 节
+        0x8bfe,  // 课
+        0x9875,  // 页
+        0x9996,  // 首
+    };
+    bool complete = true;
+    for (const uint32_t codepoint : required_glyphs) {
+        lv_font_glyph_dsc_t glyph{};
+        if (!lv_font_get_glyph_dsc(font, &glyph, codepoint, 0)) {
+            ESP_LOGE(kTag, "%s missing glyph U+%04lX", name,
+                     static_cast<unsigned long>(codepoint));
+            complete = false;
+        }
+    }
+    return complete;
+}
+
 void style_base(lv_obj_t* object) {
     lv_obj_remove_style_all(object);
     lv_obj_set_style_bg_color(object, kWhite, 0);
@@ -102,6 +129,9 @@ const char* focus_name(uint8_t status) {
 
 esp_err_t initialize() {
     ESP_RETURN_ON_ERROR(UiPort_Init(), kTag, "Display/UI port init failed");
+    ESP_RETURN_ON_FALSE(validate_homepage_fonts(&dormhub_zh_16, "dormhub_zh_16") &&
+                            validate_homepage_fonts(&dormhub_zh_24, "dormhub_zh_24"),
+                        ESP_ERR_NOT_FOUND, kTag, "UI font validation failed");
     ESP_RETURN_ON_FALSE(UiPort_Lock(1000), ESP_ERR_TIMEOUT, kTag,
                         "Timed out waiting for LVGL lock");
     create_page();
