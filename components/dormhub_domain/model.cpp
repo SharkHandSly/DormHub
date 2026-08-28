@@ -27,6 +27,44 @@ void copy_text(char* destination, size_t size, const char* source) {
     std::snprintf(destination, size, "%s", source);
 }
 
+bool replace_if_equal(char* value, size_t size, const char* expected,
+                      const char* replacement) {
+    if (std::strcmp(value, expected) != 0) return false;
+    copy_text(value, size, replacement);
+    return true;
+}
+
+bool localize_starter_data(PersistentState& state) {
+    bool changed = false;
+    constexpr const char* old_names[]{"Mathematics", "Computer Systems", "English",
+                                      "Physics", "Project Studio"};
+    constexpr const char* new_names[]{"数学", "计算机系统", "英语", "物理", "项目实践"};
+    for (size_t i = 0; i < 5 && i < state.course_count; ++i) {
+        changed |= replace_if_equal(state.courses[i].name,
+                                    sizeof(state.courses[i].name), old_names[i],
+                                    new_names[i]);
+    }
+    if (state.course_count > 3) {
+        changed |= replace_if_equal(state.courses[3].room,
+                                    sizeof(state.courses[3].room), "Lab 2", "实验室2");
+    }
+    if (state.course_count > 4) {
+        changed |= replace_if_equal(state.courses[4].room,
+                                    sizeof(state.courses[4].room), "Studio", "工作室");
+    }
+    if (state.task_count > 0) {
+        changed |= replace_if_equal(state.tasks[0].title,
+                                    sizeof(state.tasks[0].title),
+                                    "Review today's notes", "复习今日课堂笔记");
+    }
+    if (state.task_count > 1) {
+        changed |= replace_if_equal(state.tasks[1].title,
+                                    sizeof(state.tasks[1].title),
+                                    "Prepare tomorrow's class", "准备明日课程");
+    }
+    return changed;
+}
+
 }  // namespace
 
 Model& Model::instance() {
@@ -42,9 +80,8 @@ void Model::load_defaults() {
     // 2026-08-31 00:00 local time. It is editable by future Phase 2 sync.
     state_.semester_start_epoch = 1788105600;
     state_.course_count = 5;
-    constexpr const char* names[]{"Mathematics", "Computer Systems", "English",
-                                  "Physics", "Project Studio"};
-    constexpr const char* rooms[]{"A201", "B305", "C102", "Lab 2", "Studio"};
+    constexpr const char* names[]{"数学", "计算机系统", "英语", "物理", "项目实践"};
+    constexpr const char* rooms[]{"A201", "B305", "C102", "实验室2", "工作室"};
     constexpr uint8_t weekdays[]{1, 2, 3, 4, 5};
     for (size_t i = 0; i < state_.course_count; ++i) {
         copy_text(state_.courses[i].name, sizeof(state_.courses[i].name), names[i]);
@@ -56,9 +93,9 @@ void Model::load_defaults() {
         state_.courses[i].enabled = 1;
     }
     state_.task_count = 2;
-    copy_text(state_.tasks[0].title, sizeof(state_.tasks[0].title), "Review today's notes");
+    copy_text(state_.tasks[0].title, sizeof(state_.tasks[0].title), "复习今日课堂笔记");
     state_.tasks[0].priority = 2;
-    copy_text(state_.tasks[1].title, sizeof(state_.tasks[1].title), "Prepare tomorrow's class");
+    copy_text(state_.tasks[1].title, sizeof(state_.tasks[1].title), "准备明日课程");
     state_.tasks[1].priority = 1;
     state_.focus.work_minutes = 25;
     state_.focus.break_minutes = 5;
@@ -87,6 +124,11 @@ esp_err_t Model::initialize() {
                  esp_err_to_name(result));
         load_defaults();
         return save();
+    }
+    if (localize_starter_data(state_)) {
+        ESP_LOGI(kTag, "Localized the bundled starter schedule and tasks");
+        const esp_err_t save_result = save();
+        if (save_result != ESP_OK) return save_result;
     }
     ESP_LOGI(kTag, "Persistent state restored: courses=%u tasks=%u alarms=%u",
              state_.course_count, state_.task_count, state_.alarm_count);

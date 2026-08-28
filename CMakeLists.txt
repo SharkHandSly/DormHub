@@ -7,4 +7,4 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(dormhub VERSION 0.2.0)
+project(dormhub VERSION 0.2.1)

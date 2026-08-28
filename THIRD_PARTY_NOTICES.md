@@ -19,3 +19,13 @@
 - License: MIT; the upstream `LICENCE.txt` and `COPYRIGHTS.md` are retained.
 - DormHub packaging change: examples, demos and tests are omitted from the vendored offline
   snapshot, and their include directories are removed from the ESP-IDF CMake adapter.
+
+## Droid Sans Fallback UI glyphs
+
+- Source: Android Open Source Project `DroidSansFallbackFull.ttf`
+- Copyright: 2006–2010 Google Corp.
+- License: Apache License 2.0
+- Local paths: `components/dormhub_ui/fonts/dormhub_zh_16.c` and
+  `components/dormhub_ui/fonts/dormhub_zh_24.c`
+- DormHub change: generated 1-bit subsets containing ASCII and only the Simplified Chinese
+  characters used by the Phase 1 interface.
