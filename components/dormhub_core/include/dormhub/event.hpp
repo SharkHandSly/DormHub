@@ -17,6 +17,8 @@ enum class EventType : uint8_t {
     kVoiceCommand,
     kStorageError,
     kPowerStateChanged,
+    kInput,
+    kStorageChanged,
 };
 
 enum class EventSource : uint8_t {
@@ -31,6 +33,7 @@ enum class EventSource : uint8_t {
     kStorage,
     kPower,
     kUi,
+    kInput,
 };
 
 // A fixed-size event keeps queue traffic deterministic and avoids heap
@@ -48,4 +51,3 @@ static_assert(std::is_trivially_copyable<Event>::value,
               "FreeRTOS queue events must be trivially copyable");
 
 }  // namespace dormhub
-

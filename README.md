@@ -1,44 +1,44 @@
 # DormHub
 
-面向 Waveshare ESP32-S3-RLCD-4.2 的离线优先宿舍桌面助手。
+面向 Waveshare ESP32-S3-RLCD-4.2 的离线优先宿舍桌面助手。当前固件已到
+**Phase 1**：实体板可显示时间、温湿度、电量、课表、任务、快速闹钟和番茄钟。
 
-当前里程碑是 **Phase 0B：显示与 UI 基础**。官方 RLCD 显示桥和 LVGL 已接入并
-通过离线编译，但尚未在实体开发板上验证；实时进度见 [`docs/STATUS.md`](docs/STATUS.md)，官方基线见
-[`docs/UPSTREAM.md`](docs/UPSTREAM.md)。
+## 使用
 
-## 固定版本
+设备只有一个 `KEY` 也能完成 Phase 1 操作：
+
+- 单击：切换 Home / Timetable / Tasks / Alarm / Pomodoro 页面。
+- 双击：执行页面主操作（浏览下一门课、完成任务、创建/取消一分钟快速闹钟、
+  启停番茄钟、关闭响铃提示）。
+- 长按：返回首页；在番茄钟页会同时停止本轮计时。
+
+主功能完全离线。RTC、课程、任务、闹钟和番茄钟状态使用带版本及 CRC 的 NVS
+结构保存；没有 SD 卡时会显示降级状态并继续启动。
+
+## 固定版本与构建
 
 - ESP-IDF：`v5.5.1`
 - C++：C++17，禁用 exceptions / RTTI
-- 目标：ESP32-S3-WROOM-1-N16R8
+- 目标：ESP32-S3-WROOM-1-N16R8（16 MB Flash / 8 MB PSRAM）
 - LVGL：`9.4.0`（源码快照随仓库保存）
-
-## 构建
-
-首次安装 ESP-IDF 工具环境后：
-
-```bash
-source /path/to/esp-idf-v5.5.1/export.sh
-idf.py fullclean
-idf.py build
-```
-
-最终要求是在依赖已入库或进入本地缓存后断网执行以上命令。构建目录、生成的
-`sdkconfig` 和组件管理器输出不提交到 Git。
-
-可执行重复离线验证脚本：
 
 ```bash
 source /path/to/esp-idf-v5.5.1/export.sh
 ./scripts/check-offline-build.sh
+idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-## 设计约束
+离线脚本会清理构建目录，并在禁用 ESP-IDF 组件管理器的情况下重新构建。生成的
+`build/` 和 `sdkconfig` 不提交到 Git。
 
-- UI 不直接访问硬件。
-- 硬件模块通过固定大小事件发布状态。
-- 核心功能不依赖网络。
-- NVS 初始化失败不会自动擦除闹钟和设置。
-- 板级驱动优先复用并注明 Waveshare 官方实现来源。
+## 模块边界
 
-第三方来源和许可证见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- `board_support`：共用 I²C、PCF85063 RTC、SHTC3、电池 ADC、KEY 和 SDMMC。
+- `dormhub_domain`：定长课表/任务/闹钟/番茄钟模型与 NVS 持久化。
+- `dormhub_core`：静态 FreeRTOS 事件队列。
+- `dormhub_ui`：只消费应用快照，不直接访问硬件。
+- `board_display` / `ui_port`：RLCD、LVGL 生命周期与线程锁。
+
+板测状态见 [`docs/STATUS.md`](docs/STATUS.md)，上游来源见
+[`docs/UPSTREAM.md`](docs/UPSTREAM.md)，第三方许可见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

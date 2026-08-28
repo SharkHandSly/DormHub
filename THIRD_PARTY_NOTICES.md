@@ -4,7 +4,8 @@
 
 - Source: https://github.com/waveshareteam/ESP32-S3-RLCD-4.2
 - Pinned commit: `eb1f63427d735a22b9c30e22fa63ebddae1834d3`
-- Local paths: `components/board_display/`, `components/ui_port/`
+- Local paths: `components/board_display/`, `components/ui_port/`; hardware pin and
+  protocol reference for `components/board_support/`
 - License: Apache License 2.0; license copies are kept in both component directories.
 - DormHub changes: component boundaries, bounded pixel access, synchronous DMA completion,
   error propagation, and ownership of display/LVGL resources.
