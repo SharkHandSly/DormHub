@@ -9,6 +9,7 @@
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
 #include "dormhub/platform.hpp"
+#include "dormhub/ui.hpp"
 
 namespace {
 
@@ -28,6 +29,7 @@ extern "C" void app_main(void) {
     auto& event_bus = dormhub::EventBus::instance();
     ESP_ERROR_CHECK(event_bus.initialize());
     ESP_ERROR_CHECK(dormhub::initialize_platform());
+    ESP_ERROR_CHECK(dormhub::ui::initialize());
 
     dormhub::Event ready{};
     ready.type = dormhub::EventType::kSystemReady;
@@ -42,4 +44,3 @@ extern "C" void app_main(void) {
         }
     }
 }
-

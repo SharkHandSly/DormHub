@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "app_main.cpp"
     INCLUDE_DIRS "."
-    REQUIRES dormhub_core dormhub_system
+    REQUIRES dormhub_core dormhub_system dormhub_ui
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE

@@ -2,8 +2,8 @@
 
 面向 Waveshare ESP32-S3-RLCD-4.2 的离线优先宿舍桌面助手。
 
-当前里程碑是 **Phase 0A：可编译的系统骨架**。项目尚未宣称完成任何板级
-驱动；实时进度见 [`docs/STATUS.md`](docs/STATUS.md)，官方基线见
+当前里程碑是 **Phase 0B：显示与 UI 基础**。官方 RLCD 显示桥和 LVGL 已接入并
+通过离线编译，但尚未在实体开发板上验证；实时进度见 [`docs/STATUS.md`](docs/STATUS.md)，官方基线见
 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)。
 
 ## 固定版本
@@ -11,7 +11,7 @@
 - ESP-IDF：`v5.5.1`
 - C++：C++17，禁用 exceptions / RTTI
 - 目标：ESP32-S3-WROOM-1-N16R8
-- LVGL：计划锁定 `9.4.0`，尚未在 Phase 0A 引入
+- LVGL：`9.4.0`（源码快照随仓库保存）
 
 ## 构建
 
@@ -26,7 +26,7 @@ idf.py build
 最终要求是在依赖已入库或进入本地缓存后断网执行以上命令。构建目录、生成的
 `sdkconfig` 和组件管理器输出不提交到 Git。
 
-当前 Phase 0A 没有第三方组件，可执行重复验证脚本：
+可执行重复离线验证脚本：
 
 ```bash
 source /path/to/esp-idf-v5.5.1/export.sh
@@ -41,3 +41,4 @@ source /path/to/esp-idf-v5.5.1/export.sh
 - NVS 初始化失败不会自动擦除闹钟和设置。
 - 板级驱动优先复用并注明 Waveshare 官方实现来源。
 
+第三方来源和许可证见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
