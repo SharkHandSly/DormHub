@@ -73,6 +73,41 @@ bool parse_build_time(std::tm& value) {
     return true;
 }
 
+void utf8_prefix(const char* source, char* destination, size_t capacity,
+                 size_t max_codepoints) {
+    if (capacity == 0) return;
+    size_t input = 0;
+    size_t output = 0;
+    size_t codepoints = 0;
+    while (source[input] != '\0' && codepoints < max_codepoints) {
+        const unsigned char lead = static_cast<unsigned char>(source[input]);
+        size_t bytes = 1;
+        if ((lead & 0xf0U) == 0xe0U) bytes = 3;
+        else if ((lead & 0xe0U) == 0xc0U) bytes = 2;
+        else if ((lead & 0xf8U) == 0xf0U) bytes = 4;
+        if (output + bytes >= capacity) break;
+        bool complete = true;
+        for (size_t i = 1; i < bytes; ++i) {
+            if (source[input + i] == '\0' ||
+                (static_cast<unsigned char>(source[input + i]) & 0xc0U) != 0x80U) {
+                complete = false;
+                break;
+            }
+        }
+        if (!complete) break;
+        std::memcpy(destination + output, source + input, bytes);
+        output += bytes;
+        input += bytes;
+        ++codepoints;
+    }
+    destination[output] = '\0';
+}
+
+void append_text(char* destination, size_t capacity, const char* text) {
+    const size_t used = std::strlen(destination);
+    if (used < capacity) std::snprintf(destination + used, capacity - used, "%s", text);
+}
+
 class Application final {
 public:
     esp_err_t initialize() {
@@ -453,9 +488,16 @@ private:
                 (void)dormhub::focus::toggle();
             } else if (state_.page == dormhub::ui::Page::kTimetable) {
                 if (model.lock() == ESP_OK) {
-                    if (model.state().course_count > 0) {
-                        selected_course_ = static_cast<uint8_t>(
-                            (selected_course_ + 1U) % model.state().course_count);
+                    const uint8_t count = model.state().course_count;
+                    if (schedule_overview_ && count > 0) {
+                        schedule_overview_ = false;
+                        selected_course_ = 0;
+                    } else if (!schedule_overview_ && count > 0 &&
+                               selected_course_ + 1U < count) {
+                        ++selected_course_;
+                    } else {
+                        schedule_overview_ = true;
+                        selected_course_ = 0;
                     }
                     model.unlock();
                 }
@@ -486,6 +528,7 @@ private:
             const auto next = (static_cast<unsigned>(state_.page) + 1U) %
                               static_cast<unsigned>(dormhub::ui::Page::kCount);
             state_.page = static_cast<dormhub::ui::Page>(next);
+            if (state_.page == dormhub::ui::Page::kTimetable) schedule_overview_ = true;
         } else if (action == dormhub::board::InputAction::kMenu) {
             if (state_.page == dormhub::ui::Page::kFocus) (void)dormhub::focus::abandon();
             state_.page = dormhub::ui::Page::kHome;
@@ -515,6 +558,44 @@ private:
             state_.course_countdown_minutes = 0;
         }
         state_.schedule_count = persistent.course_count;
+        state_.schedule_overview_mode = schedule_overview_;
+        state_.schedule_overview[0] = '\0';
+        constexpr const char* days[]{"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+        for (uint8_t display_day = 0; display_day < 7; ++display_day) {
+            const uint8_t weekday = display_day == 6 ? 0 : display_day + 1;
+            uint8_t indices[dormhub::kMaxCourses]{};
+            uint8_t count = 0;
+            for (uint8_t i = 0; i < persistent.course_count; ++i) {
+                if (persistent.courses[i].enabled != 0 &&
+                    persistent.courses[i].weekday == weekday) indices[count++] = i;
+            }
+            std::sort(indices, indices + count, [&persistent](uint8_t left, uint8_t right) {
+                return persistent.courses[left].start_minute <
+                       persistent.courses[right].start_minute;
+            });
+            char line[160]{};
+            std::snprintf(line, sizeof(line), "%s", days[display_day]);
+            const uint8_t visible = std::min<uint8_t>(count, 2);
+            for (uint8_t i = 0; i < visible; ++i) {
+                const auto& course = persistent.courses[indices[i]];
+                char short_name[16]{};
+                utf8_prefix(course.name, short_name, sizeof(short_name), 4);
+                char item[72]{};
+                std::snprintf(item, sizeof(item), " %02u:%02u-%02u:%02u %s",
+                              course.start_minute / 60, course.start_minute % 60,
+                              course.end_minute / 60, course.end_minute % 60, short_name);
+                append_text(line, sizeof(line), item);
+            }
+            if (count == 0) append_text(line, sizeof(line), " 无课");
+            else if (count > visible) {
+                char more[16]{};
+                std::snprintf(more, sizeof(more), " +%u门", count - visible);
+                append_text(line, sizeof(line), more);
+            }
+            append_text(state_.schedule_overview, sizeof(state_.schedule_overview), line);
+            if (display_day < 6) append_text(state_.schedule_overview,
+                                             sizeof(state_.schedule_overview), "\n");
+        }
         if (persistent.course_count > 0) {
             selected_course_ = static_cast<uint8_t>(selected_course_ % persistent.course_count);
             const auto& course = persistent.courses[selected_course_];
@@ -637,6 +718,7 @@ private:
     bool dirty_{true};
     int last_ui_minute_{-1};
     uint8_t selected_course_{0};
+    bool schedule_overview_{true};
 };
 
 }  // namespace

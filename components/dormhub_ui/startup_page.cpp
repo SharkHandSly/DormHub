@@ -91,8 +91,10 @@ void create_page() {
     style_base(screen);
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     s_clock = make_label(screen, 14, 9, &dormhub_zh_24);
-    s_status = make_label(screen, 176, 14, &dormhub_zh_16);
-    lv_obj_set_width(s_status, 210);
+    lv_obj_set_width(s_clock, 240);
+    lv_label_set_long_mode(s_clock, LV_LABEL_LONG_CLIP);
+    s_status = make_label(screen, 260, 14, &dormhub_zh_16);
+    lv_obj_set_width(s_status, 126);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_RIGHT, 0);
     make_line(screen, 14, 43, 372, 2);
     s_page = make_label(screen, 14, 57, &dormhub_zh_16);
@@ -161,7 +163,7 @@ esp_err_t update(const DashboardState& state) {
                         "Timed out waiting for LVGL lock");
     char text[160]{};
     if (state.time_valid) {
-        std::snprintf(text, sizeof(text), "%02d:%02d  %d月%d日 %s",
+        std::snprintf(text, sizeof(text), "%02d:%02d %d月%d日 %s",
                       state.local_time.tm_hour, state.local_time.tm_min,
                       state.local_time.tm_mon + 1, state.local_time.tm_mday,
                       weekday_name(state.local_time.tm_wday));
@@ -170,19 +172,23 @@ esp_err_t update(const DashboardState& state) {
     }
     lv_label_set_text(s_clock, text);
     if (state.environment_valid && state.battery_valid) {
-        std::snprintf(text, sizeof(text), "%ld.%02ldC %lu%% 电%u%% 卡%s",
-                      static_cast<long>(state.temperature_centi_c / 100),
-                      static_cast<long>(std::abs(state.temperature_centi_c % 100)),
+        std::snprintf(text, sizeof(text), "%ldC %lu%% 电%u%%",
+                      static_cast<long>((state.temperature_centi_c +
+                                         (state.temperature_centi_c >= 0 ? 50 : -50)) / 100),
                       static_cast<unsigned long>(state.humidity_centi_percent / 100),
-                      state.battery_percent, state.sd_online ? "有" : "无");
+                      state.battery_percent);
     } else {
-        std::snprintf(text, sizeof(text), "环境-- 电量%s 卡%s",
-                      state.battery_valid ? "正常" : "--", state.sd_online ? "有" : "无");
+        std::snprintf(text, sizeof(text), "环境-- 电%s",
+                      state.battery_valid ? "正常" : "--");
     }
     lv_label_set_text(s_status, text);
     std::snprintf(text, sizeof(text), "%s  /  第 %d 周", page_name(state.page),
                   state.semester_week);
     lv_label_set_text(s_page, text);
+    lv_obj_set_y(s_primary, 125);
+    lv_obj_set_height(s_primary, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(s_primary, LV_LABEL_LONG_WRAP);
+    lv_obj_set_y(s_detail, 197);
 
     switch (state.page) {
         case Page::kHome:
@@ -232,6 +238,17 @@ esp_err_t update(const DashboardState& state) {
             lv_label_set_text(s_detail, text);
             break;
         case Page::kTimetable:
+            if (state.schedule_overview_mode) {
+                lv_label_set_text(s_title, "课程表全览");
+                lv_obj_set_y(s_primary, 112);
+                lv_obj_set_height(s_primary, 116);
+                lv_label_set_long_mode(s_primary, LV_LABEL_LONG_CLIP);
+                lv_label_set_text(s_primary, state.schedule_overview);
+                lv_label_set_text(s_secondary, "");
+                lv_obj_set_y(s_detail, 232);
+                lv_label_set_text(s_detail, "双击逐门查看完整课程与时间");
+                break;
+            }
             std::snprintf(text, sizeof(text), "课程 %u / %u",
                           state.schedule_count == 0 ? 0 : state.schedule_position + 1,
                           state.schedule_count);
@@ -248,7 +265,7 @@ esp_err_t update(const DashboardState& state) {
                 std::snprintf(text, sizeof(text), "离线课表已就绪");
             }
             lv_label_set_text(s_secondary, text);
-            lv_label_set_text(s_detail, "双击浏览全部课程");
+            lv_label_set_text(s_detail, "双击浏览下一门，末尾返回全览");
             break;
         case Page::kTasks:
             lv_label_set_text(s_title, "任务 / 作业 / 考试 / 日程");

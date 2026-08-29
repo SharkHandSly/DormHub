@@ -50,6 +50,8 @@ struct DashboardState {
     uint8_t schedule_weekday;
     uint8_t schedule_position;
     uint8_t schedule_count;
+    char schedule_overview[896];
+    bool schedule_overview_mode;
     char task_title[64];
     char task_type[16];
     int64_t task_due_epoch;
