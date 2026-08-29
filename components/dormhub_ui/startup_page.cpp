@@ -37,12 +37,19 @@ bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
         0x4eca,  // 今
         0x529e,  // 办
         0x5206,  // 分
+        0x53e5,  // 句
         0x5f85,  // 待
         0x65e5,  // 日
+        0x6708,  // 月
+        0x6bcf,  // 每
         0x8282,  // 节
         0x8bfe,  // 课
+        0x91d1,  // 金
         0x9875,  // 页
         0x9996,  // 首
+        0x9009,  // 选
+        0xff08,  // （
+        0xff09,  // ）
     };
     bool complete = true;
     for (const uint32_t codepoint : required_glyphs) {
