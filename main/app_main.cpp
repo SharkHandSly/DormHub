@@ -19,6 +19,7 @@
 #include "dormhub/ble.hpp"
 #include "dormhub/academic.hpp"
 #include "dormhub/audio.hpp"
+#include "dormhub/daily.hpp"
 #include "dormhub/environment.hpp"
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
@@ -131,6 +132,10 @@ public:
             ESP_LOGW(kTag, "push-to-talk voice unavailable: %s", esp_err_to_name(voice_result));
         }
         initialize_clock();
+        time_t daily_now = 0;
+        time(&daily_now);
+        ESP_RETURN_ON_ERROR(dormhub::daily::initialize(daily_now), kTag,
+                            "daily content init failed");
         sample_environment();
         sample_battery();
         state_.sd_online = dormhub::board::sd_read_test() == ESP_OK;
@@ -161,6 +166,9 @@ public:
                 const uint32_t elapsed = static_cast<uint32_t>((now_us - last_second) / 1000000);
                 last_second += static_cast<int64_t>(elapsed) * 1000000;
                 tick(elapsed);
+                time_t daily_now = 0;
+                time(&daily_now);
+                dormhub::daily::tick(daily_now, dormhub::web::station_connected());
             }
             if (now_us - last_environment >= 10000000) {
                 last_environment = now_us;
@@ -314,6 +322,10 @@ private:
     }
 
     void handle_event(const dormhub::Event& event) {
+        if (event.type == dormhub::EventType::kDailyContentUpdated) {
+            dirty_ = true;
+            return;
+        }
         if (event.type == dormhub::EventType::kStorageChanged) {
             (void)dormhub::audio::apply_settings();
             dirty_ = true;
@@ -350,6 +362,7 @@ private:
                     }
                     break;
                 }
+                case 10: dormhub::daily::request_refresh(); break;
                 default: break;
             }
             (void)dormhub::storage::sync_model_files();
@@ -458,6 +471,8 @@ private:
                     (void)model.set_reader_progress(state_.reader_file,
                                                     state_.reader_offset);
                 }
+            } else if (state_.page == dormhub::ui::Page::kDaily) {
+                state_.daily_view = static_cast<uint8_t>((state_.daily_view + 1U) % 3U);
             } else if (state_.page == dormhub::ui::Page::kSettings) {
                 if (model.lock() == ESP_OK) {
                     auto settings = model.state().settings;
@@ -577,6 +592,23 @@ private:
         state_.do_not_disturb = persistent.settings.do_not_disturb != 0;
         state_.softap_enabled = persistent.settings.softap_enabled != 0;
         state_.microphone_active = dormhub::voice::listening();
+        dormhub::daily::Content daily{};
+        dormhub::daily::current(daily);
+        std::snprintf(state_.daily_quote, sizeof(state_.daily_quote), "%s", daily.quote);
+        std::snprintf(state_.daily_quote_source, sizeof(state_.daily_quote_source), "%s",
+                      daily.quote_source);
+        std::snprintf(state_.daily_poem_title, sizeof(state_.daily_poem_title), "%s",
+                      daily.poem_title);
+        std::snprintf(state_.daily_poem_author, sizeof(state_.daily_poem_author), "%s",
+                      daily.poem_author);
+        std::snprintf(state_.daily_poem, sizeof(state_.daily_poem), "%s", daily.poem);
+        std::snprintf(state_.daily_english, sizeof(state_.daily_english), "%s", daily.english);
+        std::snprintf(state_.daily_english_author, sizeof(state_.daily_english_author), "%s",
+                      daily.english_author);
+        std::snprintf(state_.daily_translation, sizeof(state_.daily_translation), "%s",
+                      daily.translation);
+        state_.daily_online = daily.online;
+        state_.daily_refreshing = dormhub::daily::refreshing();
         std::snprintf(state_.softap_ssid, sizeof(state_.softap_ssid), "%s",
                       dormhub::web::access_point_ssid());
         std::snprintf(state_.power_state, sizeof(state_.power_state), "%s",

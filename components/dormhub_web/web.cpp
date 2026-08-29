@@ -10,6 +10,7 @@
 #include "cJSON.h"
 #include "dormhub/board.hpp"
 #include "dormhub/audio.hpp"
+#include "dormhub/daily.hpp"
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
 #include "dormhub/model.hpp"
@@ -119,6 +120,18 @@ esp_err_t audio_list_handler(httpd_req_t* request) {
     return result;
 }
 
+esp_err_t daily_handler(httpd_req_t* request) {
+    if (!authorized(request)) return reject_unauthorized(request);
+    char* json = nullptr;
+    const esp_err_t result = daily::export_json(&json);
+    if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                                     esp_err_to_name(result));
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    const esp_err_t send_result = httpd_resp_sendstr(request, json);
+    daily::free_json(json);
+    return send_result;
+}
+
 esp_err_t receive_body(httpd_req_t* request, char* buffer, size_t capacity, size_t* length) {
     if (request->content_len <= 0 || static_cast<size_t>(request->content_len) >= capacity) {
         return ESP_ERR_INVALID_SIZE;
@@ -209,6 +222,7 @@ esp_err_t action_handler(httpd_req_t* request) {
     else if (std::strcmp(action->valuestring, "focus_stop") == 0) command = 6;
     else if (std::strcmp(action->valuestring, "backup") == 0) command = 7;
     else if (std::strcmp(action->valuestring, "set_time") == 0) command = 8;
+    else if (std::strcmp(action->valuestring, "refresh_daily") == 0) command = 10;
     if (command == 0) { cJSON_Delete(root); return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "未知操作"); }
     Event event{};
     event.type = EventType::kWebCommand;
@@ -239,6 +253,7 @@ esp_err_t start_http() {
         {.uri = "/api/state", .method = HTTP_GET, .handler = state_handler, .user_ctx = nullptr},
         {.uri = "/api/export", .method = HTTP_GET, .handler = state_handler, .user_ctx = nullptr},
         {.uri = "/api/audio", .method = HTTP_GET, .handler = audio_list_handler, .user_ctx = nullptr},
+        {.uri = "/api/daily", .method = HTTP_GET, .handler = daily_handler, .user_ctx = nullptr},
         {.uri = "/api/import", .method = HTTP_POST, .handler = import_handler, .user_ctx = nullptr},
         {.uri = "/api/action", .method = HTTP_POST, .handler = action_handler, .user_ctx = nullptr},
     };

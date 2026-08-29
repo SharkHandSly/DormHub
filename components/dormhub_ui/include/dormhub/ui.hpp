@@ -14,6 +14,7 @@ enum class Page : uint8_t {
     kFocus,
     kEnvironment,
     kTools,
+    kDaily,
     kReader,
     kSettings,
     kCount,
@@ -66,6 +67,17 @@ struct DashboardState {
     char focus_subject[48];
     char dorm_title[64];
     uint8_t open_dorm_items;
+    char daily_quote[192];
+    char daily_quote_source[96];
+    char daily_poem_title[80];
+    char daily_poem_author[80];
+    char daily_poem[448];
+    char daily_english[320];
+    char daily_english_author[96];
+    char daily_translation[512];
+    uint8_t daily_view;
+    bool daily_online;
+    bool daily_refreshing;
     char reader_file[128];
     char reader_excerpt[384];
     uint32_t reader_offset;

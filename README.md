@@ -1,10 +1,10 @@
 # DormHub
 
-DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面助手。固件使用 ESP-IDF 5.5.1、C++17 和 LVGL 9.4，覆盖课表、统一任务、闹钟、专注、环境趋势、宿舍工具、资料阅读、本地音频、按键语音、本地 Web 管理、BLE、双分区 OTA、备份与故障恢复。
+DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面助手。固件使用 ESP-IDF 5.5.1、C++17 和 LVGL 9.4，覆盖课表、统一任务、闹钟、专注、环境趋势、宿舍工具、每日金句与高中古诗文、双语英语好句、资料阅读、本地音频、按键语音、本地 Web 管理、BLE、双分区 OTA、备份与故障恢复。
 
 ## 设备操作
 
-设备界面固定为八页：首页、课表、任务、专注、环境、工具、阅读、设置。
+设备界面固定为九页：首页、课表、任务、专注、环境、工具、每日、阅读、设置。
 
 - 单击 KEY：切换页面；响铃时贪睡。
 - 双击 KEY：执行当前页主操作，如浏览课程、完成任务、启停专注、创建快速闹钟或阅读翻页。
@@ -27,6 +27,8 @@ DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面�
 ## 本地管理
 
 设备启动 SoftAP 后访问 `http://192.168.4.1`。默认管理密码是 `dormhub42`，应在首次配置后修改。页面和 API 全部嵌入固件，不使用 CDN；支持课表、调停课、任务筛选、闹钟类型、自定义专注、音频、设置、完整 JSON 导入导出、SD 备份和手机校时。可选校园 Wi-Fi 使用 APSTA，不影响离线核心功能。
+
+“每日”页面采用联网更新、Flash 原子缓存、离线回退的三级策略：一言提供文学/哲学金句，今日诗词的客户端接口仅在返回标题命中高中篇目白名单时更新古诗文，ZenQuotes 提供英语每日句，MyMemory 生成中文翻译。每个自然日最多自动更新一次，失败后保留最近缓存并间隔重试；完全断网时仍有内置金句、高中必背篇目和双语英语句。免费 ZenQuotes 内容按其要求在 Web 页保留来源链接。
 
 BLE 服务仅广播本地状态和接收固定编号命令，不传输隐私数据。受 ESP32-S3 内部 DMA 内存限制，显示、ESP-SR、SoftAP 和 BLE 无法四者同时稳定运行：固件启动时按设置在 SoftAP 与 BLE 之间二选一，默认启用 SoftAP；修改设置后重启生效。BLE 模式下向控制特征写入单字节 `12` 会重新启用 SoftAP 并自动重启，避免失去管理入口。离线中文语音支持下一页、返回首页、开始/暂停/结束专注、创建/关闭闹钟、完成任务、静音/取消静音和备份数据。
 
@@ -64,6 +66,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 - `dormhub_scheduler` / `dormhub_focus` / `dormhub_environment`：闹钟与提醒、专注状态机、环境采样及趋势。
 - `dormhub_audio` / `dormhub_voice`：ES8311、ES7210、WAV/MP3 与按键离线识别。
 - `dormhub_storage` / `dormhub_web` / `dormhub_ble` / `dormhub_ota`：文件、管理界面、BLE 和升级。
-- `dormhub_core` / `dormhub_power` / `dormhub_ui`：静态事件总线、电源状态和八页中文 UI。
+- `dormhub_core` / `dormhub_power` / `dormhub_ui`：静态事件总线、电源状态和九页中文 UI。
+- `dormhub_daily`：每日 API 聚合、HTTPS 获取、篇目筛选、翻译和原子缓存。
 
 板测记录见 [`docs/STATUS.md`](docs/STATUS.md)，上游来源见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，第三方许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

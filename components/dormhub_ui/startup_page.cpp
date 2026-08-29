@@ -117,7 +117,7 @@ void create_page() {
 }
 
 const char* page_name(Page page) {
-    constexpr const char* names[]{"首页", "课表", "任务", "专注", "环境", "工具", "阅读", "设置"};
+    constexpr const char* names[]{"首页", "课表", "任务", "专注", "环境", "工具", "每日", "阅读", "设置"};
     const unsigned index = static_cast<unsigned>(page);
     return index < static_cast<unsigned>(Page::kCount) ? names[index] : "首页";
 }
@@ -143,7 +143,7 @@ esp_err_t initialize() {
                         "Timed out waiting for LVGL lock");
     create_page();
     UiPort_Unlock();
-    ESP_LOGI(kTag, "DormHub eight-page Chinese interface created");
+    ESP_LOGI(kTag, "DormHub nine-page Chinese interface created");
     return ESP_OK;
 }
 
@@ -301,6 +301,28 @@ esp_err_t update(const DashboardState& state) {
                 std::snprintf(text, sizeof(text), "双击创建1分钟快速闹钟");
             }
             lv_label_set_text(s_detail, text);
+            break;
+        case Page::kDaily:
+            if (state.daily_view == 0) {
+                lv_label_set_text(s_title, "每日金句");
+                lv_label_set_text(s_primary, state.daily_quote);
+                lv_label_set_text(s_secondary, state.daily_quote_source);
+                lv_label_set_text(s_detail, state.daily_online
+                                                ? "今日联网缓存  双击查看古诗文"
+                                                : "离线缓存  联网后自动更新");
+            } else if (state.daily_view == 1) {
+                lv_label_set_text(s_title, state.daily_poem_title);
+                lv_label_set_text(s_primary, state.daily_poem);
+                lv_label_set_text(s_secondary, state.daily_poem_author);
+                lv_label_set_text(s_detail, "高中古诗文  双击查看英语好句");
+            } else {
+                lv_label_set_text(s_title, "每日英语好句");
+                lv_label_set_text(s_primary, state.daily_english);
+                std::snprintf(text, sizeof(text), "— %s", state.daily_english_author);
+                lv_label_set_text(s_secondary, text);
+                lv_label_set_text(s_detail, state.daily_translation);
+            }
+            if (state.daily_refreshing) lv_label_set_text(s_secondary, "正在联网更新每日内容…");
             break;
         case Page::kReader:
             lv_label_set_text(s_title, state.reader_file[0] != '\0' ? state.reader_file : "本地资料阅读");

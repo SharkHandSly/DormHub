@@ -29,7 +29,7 @@
 #include "audio_codec_ctrl_if.h"
 #include "esp_codec_dev_defaults.h"
 
-static char *TAG = "TCA9554";
+static const char *TAG = "TCA9554";
 
 #define SET_BITS(_m, _s, _v)  ((_v) ? (_m)|((_s)) : (_m)&~((_s)))
 #define GET_BITS(_m, _s)      (((_m) & (_s)) ? true : false)
@@ -41,7 +41,7 @@ static char *TAG = "TCA9554";
 
 typedef struct {
     uint8_t addr;
-    char *name;
+    const char *name;
 } tca9554_dev_t;
 
 static tca9554_dev_t dev_list[] = {
