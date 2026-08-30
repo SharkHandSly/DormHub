@@ -26,10 +26,11 @@
 - Source: Android Open Source Project `DroidSansFallbackFull.ttf`
 - Copyright: 2006–2010 Google Corp.
 - License: Apache License 2.0
-- Local paths: `components/dormhub_ui/fonts/dormhub_zh_16.c` and
+- Local paths: `components/dormhub_ui/fonts/dormhub_zh_10.c`,
+  `components/dormhub_ui/fonts/dormhub_zh_16.c` and
   `components/dormhub_ui/fonts/dormhub_zh_24.c`
-- DormHub change: the 16 px face contains the complete CJK ranges used for dynamic/imported
-  content; the 24 px face is a compact static-heading subset.
+- DormHub change: the 10 px and 16 px faces contain the complete CJK ranges used for
+  dynamic/imported content, and the 24 px face is a compact static-heading subset.
 
 ## Espressif audio and offline speech components
 

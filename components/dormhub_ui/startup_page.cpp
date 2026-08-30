@@ -9,6 +9,7 @@
 #include "lvgl_bsp.h"
 
 extern "C" {
+LV_FONT_DECLARE(dormhub_zh_10);
 LV_FONT_DECLARE(dormhub_zh_16);
 LV_FONT_DECLARE(dormhub_zh_24);
 }
@@ -28,6 +29,8 @@ lv_obj_t* s_secondary;
 lv_obj_t* s_detail;
 lv_obj_t* s_footer;
 lv_obj_t* s_alarm_overlay;
+lv_obj_t* s_timetable_page;
+lv_obj_t* s_timetable_table;
 
 bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
     constexpr uint32_t required_glyphs[]{
@@ -86,6 +89,136 @@ void make_line(lv_obj_t* parent, int x, int y, int width, int height) {
     lv_obj_set_style_bg_color(line, kBlack, 0);
 }
 
+void create_timetable_page(lv_obj_t* screen) {
+    constexpr int kTitleHeight = 18;
+    constexpr int kTimeWidth = 58;
+    constexpr int kPeriodWidth = 42;
+    constexpr int kDayWidth = 42;
+    constexpr int kSaturdayTimeWidth = 47;
+    constexpr int kTableWidth =
+        kTimeWidth + kPeriodWidth + kTimetableDays * kDayWidth + kSaturdayTimeWidth;
+
+    s_timetable_page = lv_obj_create(screen);
+    style_base(s_timetable_page);
+    lv_obj_clear_flag(s_timetable_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(s_timetable_page, 0, 0);
+    lv_obj_set_size(s_timetable_page, 400, 300);
+    lv_obj_set_style_pad_all(s_timetable_page, 0, 0);
+    lv_obj_set_style_border_width(s_timetable_page, 0, 0);
+
+    lv_obj_t* title = make_label(s_timetable_page, 0, 0, &dormhub_zh_16);
+    lv_obj_set_size(title, kTableWidth, kTitleHeight);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
+    lv_label_set_text(title, "高一12班课程及作息时间表");
+
+    s_timetable_table = lv_table_create(s_timetable_page);
+    lv_obj_remove_style_all(s_timetable_table);
+    lv_obj_clear_flag(s_timetable_table, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(s_timetable_table, 0, kTitleHeight);
+    lv_obj_set_size(s_timetable_table, kTableWidth, 300 - kTitleHeight);
+    lv_obj_set_style_bg_color(s_timetable_table, kWhite, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_timetable_table, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_timetable_table, kBlack, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_timetable_table, &dormhub_zh_10, LV_PART_ITEMS);
+    lv_obj_set_style_text_align(s_timetable_table, LV_TEXT_ALIGN_CENTER, LV_PART_ITEMS);
+    lv_obj_set_style_pad_all(s_timetable_table, 1, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(s_timetable_table, kBlack, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(s_timetable_table, 1, LV_PART_ITEMS);
+    lv_obj_set_style_radius(s_timetable_table, 0, LV_PART_ITEMS);
+    lv_obj_set_style_min_height(s_timetable_table, 14, LV_PART_ITEMS);
+    lv_obj_set_style_max_height(s_timetable_table, 14, LV_PART_ITEMS);
+    lv_table_set_row_count(s_timetable_table, 19);
+    lv_table_set_column_count(s_timetable_table, 9);
+    lv_table_set_column_width(s_timetable_table, 0, kTimeWidth);
+    lv_table_set_column_width(s_timetable_table, 1, kPeriodWidth);
+    for (uint8_t day = 0; day < kTimetableDays; ++day) {
+        lv_table_set_column_width(s_timetable_table, day + 2, kDayWidth);
+    }
+    lv_table_set_column_width(s_timetable_table, 8, kSaturdayTimeWidth);
+
+    lv_table_set_cell_value(s_timetable_table, 0, 0, "周一至周五作息时间");
+    lv_table_set_cell_ctrl(s_timetable_table, 0, 0, LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+    lv_table_set_cell_value(s_timetable_table, 0, 1, "");
+    constexpr const char* day_names[kTimetableDays]{
+        "周一", "周二", "周三", "周四", "周五", "周六",
+    };
+    for (uint8_t day = 0; day < kTimetableDays; ++day) {
+        lv_table_set_cell_value(s_timetable_table, 0, day + 2, day_names[day]);
+    }
+    lv_table_set_cell_value(s_timetable_table, 0, 8, "周六作息");
+
+    constexpr const char* left_times[18]{
+        "6:50-7:30",  "7:30-8:10",  "8:20-9:00",  "9:10-9:50",
+        "9:50-10:25", "10:30-11:10", "11:20-12:00", "",
+        "2:20-2:30",  "2:30-3:10",  "3:20-4:00",  "4:10-4:50",
+        "4:50-5:40",  "5:40-6:20",  "6:30-7:10",  "7:10-7:50",
+        "7:50-9:20",  "9:30-10:30",
+    };
+    constexpr const char* period_names[18]{
+        "早读", "第一节", "第二节", "第三节", "", "第四节", "第五节", "",
+        "", "第六节", "第七节", "第八节", "无声自习", "晚补一", "晚补二",
+        "食堂用餐", "夜自习一", "夜自习二",
+    };
+    constexpr const char* saturday_times[18]{
+        "6:50-7:30", "7:30-8:10", "8:20-9:00", "9:10-9:50", "9:50-10:10",
+        "10:10-10:50", "11:00-11:40", "", "2:20-2:30", "2:30-3:10",
+        "3:20-4:00", "4:10-5:20", "5:40-6:20", "6:30-7:10", "", "", "", "",
+    };
+    for (uint8_t row = 0; row < 18; ++row) {
+        const uint8_t table_row = row + 1;
+        lv_table_set_cell_value(s_timetable_table, table_row, 0, left_times[row]);
+        lv_table_set_cell_value(s_timetable_table, table_row, 1, period_names[row]);
+        for (uint8_t day = 0; day < kTimetableDays; ++day) {
+            lv_table_set_cell_value(s_timetable_table, table_row, day + 2, "");
+        }
+        lv_table_set_cell_value(s_timetable_table, table_row, 8, saturday_times[row]);
+
+        if (row == 7) {
+            lv_table_set_cell_value(s_timetable_table, table_row, 0, "午休");
+            for (uint8_t col = 0; col < 8; ++col) {
+                lv_table_set_cell_ctrl(s_timetable_table, table_row, col,
+                                       LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+            }
+            continue;
+        }
+        if (row == 4) {
+            lv_table_set_cell_value(s_timetable_table, table_row, 1, "大课间");
+            for (uint8_t col = 1; col < 6; ++col) {
+                lv_table_set_cell_ctrl(s_timetable_table, table_row, col,
+                                       LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+            }
+            lv_table_set_cell_value(s_timetable_table, table_row, 7, "休息");
+        } else if (row == 8) {
+            lv_table_set_cell_value(s_timetable_table, table_row, 1, "午读");
+            for (uint8_t col = 1; col < 7; ++col) {
+                lv_table_set_cell_ctrl(s_timetable_table, table_row, col,
+                                       LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+            }
+        } else if (row >= 15) {
+            for (uint8_t col = 1; col < 6; ++col) {
+                lv_table_set_cell_ctrl(s_timetable_table, table_row, col,
+                                       LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+            }
+            lv_table_set_cell_ctrl(s_timetable_table, table_row, 7,
+                                   LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+            continue;
+        }
+    }
+    lv_obj_add_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
+}
+
+void show_timetable(bool visible) {
+    lv_obj_t* standard_objects[]{s_clock, s_status, s_page, s_title,
+                                 s_primary, s_secondary, s_detail, s_footer};
+    for (lv_obj_t* object : standard_objects) {
+        if (visible) lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (visible) lv_obj_remove_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
+}
+
 void create_page() {
     lv_obj_t* screen = lv_screen_active();
     style_base(screen);
@@ -111,6 +244,8 @@ void create_page() {
     make_line(screen, 14, 249, 372, 2);
     s_footer = make_label(screen, 14, 264, &dormhub_zh_16);
     lv_label_set_text(s_footer, "单击切页  双击操作  长按返回/语音");
+
+    create_timetable_page(screen);
 
     s_alarm_overlay = lv_obj_create(screen);
     style_base(s_alarm_overlay);
@@ -145,7 +280,8 @@ const char* focus_name(uint8_t status) {
 
 esp_err_t initialize() {
     ESP_RETURN_ON_ERROR(UiPort_Init(), kTag, "Display/UI port init failed");
-    ESP_RETURN_ON_FALSE(validate_homepage_fonts(&dormhub_zh_16, "dormhub_zh_16") &&
+    ESP_RETURN_ON_FALSE(validate_homepage_fonts(&dormhub_zh_10, "dormhub_zh_10") &&
+                            validate_homepage_fonts(&dormhub_zh_16, "dormhub_zh_16") &&
                             validate_homepage_fonts(&dormhub_zh_24, "dormhub_zh_24"),
                         ESP_ERR_NOT_FOUND, kTag, "UI font validation failed");
     ESP_RETURN_ON_FALSE(UiPort_Lock(1000), ESP_ERR_TIMEOUT, kTag,
@@ -161,6 +297,20 @@ esp_err_t update(const DashboardState& state) {
                         "UI is not initialized");
     ESP_RETURN_ON_FALSE(UiPort_Lock(1000), ESP_ERR_TIMEOUT, kTag,
                         "Timed out waiting for LVGL lock");
+    const bool timetable_visible =
+        state.page == Page::kTimetable && state.schedule_overview_mode;
+    show_timetable(timetable_visible);
+    if (timetable_visible) {
+        constexpr uint8_t table_rows[kTimetableSubjectRows]{
+            1, 2, 3, 4, 6, 7, 10, 11, 12, 13, 14, 15,
+        };
+        for (uint8_t row = 0; row < kTimetableSubjectRows; ++row) {
+            for (uint8_t day = 0; day < kTimetableDays; ++day) {
+                lv_table_set_cell_value(s_timetable_table, table_rows[row], day + 2,
+                                        state.schedule_subjects[row][day]);
+            }
+        }
+    }
     char text[160]{};
     if (state.time_valid) {
         std::snprintf(text, sizeof(text), "%02d:%02d %d月%d日 %s",
@@ -239,14 +389,8 @@ esp_err_t update(const DashboardState& state) {
             break;
         case Page::kTimetable:
             if (state.schedule_overview_mode) {
-                lv_label_set_text(s_title, "课程表全览");
-                lv_obj_set_y(s_primary, 112);
-                lv_obj_set_height(s_primary, 116);
-                lv_label_set_long_mode(s_primary, LV_LABEL_LONG_CLIP);
-                lv_label_set_text(s_primary, state.schedule_overview);
-                lv_label_set_text(s_secondary, "");
-                lv_obj_set_y(s_detail, 232);
-                lv_label_set_text(s_detail, "双击逐门查看完整课程与时间");
+                // The dedicated full-screen grid is updated above. Keep the
+                // ordinary page widgets hidden until detailed mode is opened.
                 break;
             }
             std::snprintf(text, sizeof(text), "课程 %u / %u",

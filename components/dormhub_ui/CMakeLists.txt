@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS "startup_page.cpp"
+         "fonts/dormhub_zh_10.c"
          "fonts/dormhub_zh_16.c"
          "fonts/dormhub_zh_24.c"
     INCLUDE_DIRS "include"

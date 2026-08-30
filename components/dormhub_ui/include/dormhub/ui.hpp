@@ -7,6 +7,9 @@
 
 namespace dormhub::ui {
 
+constexpr uint8_t kTimetableSubjectRows = 12;
+constexpr uint8_t kTimetableDays = 6;
+
 enum class Page : uint8_t {
     kHome,
     kTimetable,
@@ -50,7 +53,7 @@ struct DashboardState {
     uint8_t schedule_weekday;
     uint8_t schedule_position;
     uint8_t schedule_count;
-    char schedule_overview[896];
+    char schedule_subjects[kTimetableSubjectRows][kTimetableDays][16];
     bool schedule_overview_mode;
     char task_title[64];
     char task_type[16];

@@ -103,11 +103,6 @@ void utf8_prefix(const char* source, char* destination, size_t capacity,
     destination[output] = '\0';
 }
 
-void append_text(char* destination, size_t capacity, const char* text) {
-    const size_t used = std::strlen(destination);
-    if (used < capacity) std::snprintf(destination + used, capacity - used, "%s", text);
-}
-
 class Application final {
 public:
     esp_err_t initialize() {
@@ -568,10 +563,10 @@ private:
         }
         state_.schedule_count = persistent.course_count;
         state_.schedule_overview_mode = schedule_overview_;
-        state_.schedule_overview[0] = '\0';
-        constexpr const char* days[]{"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
-        for (uint8_t display_day = 0; display_day < 7; ++display_day) {
-            const uint8_t weekday = display_day == 6 ? 0 : display_day + 1;
+        std::memset(state_.schedule_subjects, 0, sizeof(state_.schedule_subjects));
+        for (uint8_t display_day = 0; display_day < dormhub::ui::kTimetableDays;
+             ++display_day) {
+            const uint8_t weekday = display_day + 1;
             uint8_t indices[dormhub::kMaxCourses]{};
             uint8_t count = 0;
             for (uint8_t i = 0; i < persistent.course_count; ++i) {
@@ -582,28 +577,13 @@ private:
                 return persistent.courses[left].start_minute <
                        persistent.courses[right].start_minute;
             });
-            char line[160]{};
-            std::snprintf(line, sizeof(line), "%s", days[display_day]);
-            const uint8_t visible = std::min<uint8_t>(count, 2);
+            const uint8_t visible =
+                std::min<uint8_t>(count, dormhub::ui::kTimetableSubjectRows);
             for (uint8_t i = 0; i < visible; ++i) {
                 const auto& course = persistent.courses[indices[i]];
-                char short_name[16]{};
-                utf8_prefix(course.name, short_name, sizeof(short_name), 4);
-                char item[72]{};
-                std::snprintf(item, sizeof(item), " %02u:%02u-%02u:%02u %s",
-                              course.start_minute / 60, course.start_minute % 60,
-                              course.end_minute / 60, course.end_minute % 60, short_name);
-                append_text(line, sizeof(line), item);
+                utf8_prefix(course.name, state_.schedule_subjects[i][display_day],
+                            sizeof(state_.schedule_subjects[i][display_day]), 4);
             }
-            if (count == 0) append_text(line, sizeof(line), " 无课");
-            else if (count > visible) {
-                char more[16]{};
-                std::snprintf(more, sizeof(more), " +%u门", count - visible);
-                append_text(line, sizeof(line), more);
-            }
-            append_text(state_.schedule_overview, sizeof(state_.schedule_overview), line);
-            if (display_day < 6) append_text(state_.schedule_overview,
-                                             sizeof(state_.schedule_overview), "\n");
         }
         if (persistent.course_count > 0) {
             selected_course_ = static_cast<uint8_t>(selected_course_ % persistent.course_count);

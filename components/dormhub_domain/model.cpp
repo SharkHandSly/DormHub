@@ -114,6 +114,34 @@ bool has_terminator(const char* value, size_t size) {
     return std::memchr(value, '\0', size) != nullptr;
 }
 
+bool correct_pdf_timetable(PersistentState& state) {
+    if (state.course_count != 86) return false;
+    struct Correction {
+        uint8_t weekday;
+        const char* previous;
+        const char* corrected;
+    };
+    constexpr Correction corrections[]{
+        {1, "无声自习", "班会"},
+        {2, "班会", "活动课"},
+        {4, "活动课", "大扫除"},
+        {5, "大扫除", "校本课"},
+    };
+    bool changed = false;
+    for (Course& course : state.courses) {
+        if (course.start_minute != 1010) continue;
+        for (const Correction& correction : corrections) {
+            if (course.weekday == correction.weekday &&
+                std::strcmp(course.name, correction.previous) == 0) {
+                copy_text(course.name, sizeof(course.name), correction.corrected);
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 int64_t advance_repeat(int64_t epoch, RepeatRule repeat) {
     switch (repeat) {
         case RepeatRule::kDaily:
@@ -200,11 +228,11 @@ void Model::load_defaults() {
         {870, 910}, {920, 960}, {970, 1010}, {1010, 1060}, {1060, 1100}, {1110, 1150},
     };
     constexpr const char* weekday_subjects[5][12]{
-        {"英语", "数学", "历史", "物理", "外语", "化学", "语文", "生物", "无声自习", "无声自习", "语文", "化学"},
-        {"语文", "数学", "地理", "政治", "语文", "外语", "心/涯", "物理", "无声自习", "班会", "地理", "生物"},
+        {"英语", "数学", "历史", "物理", "外语", "化学", "语文", "生物", "无声自习", "班会", "语文", "化学"},
+        {"语文", "数学", "地理", "政治", "语文", "外语", "心/涯", "物理", "无声自习", "活动课", "地理", "生物"},
         {"英语", "语文", "历史", "化学", "外语", "数学", "美术", "音乐", "无声自习", "活动课", "历史", "政治"},
-        {"语文", "物理", "数学", "语文", "地理", "外语", "政治", "化学", "体育", "活动课", "物理", "英语"},
-        {"英语", "数学", "语文", "物理", "生物", "外语", "体育", "体育", "校本课", "大扫除", "数学", "数学"},
+        {"语文", "物理", "数学", "语文", "地理", "外语", "政治", "化学", "体育", "大扫除", "物理", "英语"},
+        {"英语", "数学", "语文", "物理", "生物", "外语", "体育", "体育", "校本课", "校本课", "数学", "数学"},
     };
     for (uint8_t day = 0; day < 5; ++day) {
         for (size_t slot = 0; slot < std::size(weekday_times); ++slot) {
@@ -349,11 +377,15 @@ esp_err_t Model::initialize() {
     if (!loaded) return ESP_ERR_NO_MEM;
     if (load_blob(kStateKey, loaded.get(), sizeof(*loaded)) && validate(*loaded)) {
         state_ = *loaded;
+        if (correct_pdf_timetable(state_)) {
+            ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
+        }
         ESP_LOGI(kTag, "Persistent state restored: courses=%u tasks=%u alarms=%u tools=%u",
                  state_.course_count, state_.task_count, state_.alarm_count,
                  state_.dorm_item_count);
         return ESP_OK;
     }
+
     loaded.reset();
 
     auto schema2 = std::unique_ptr<Schema2PersistentState>(
