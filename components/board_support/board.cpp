@@ -89,7 +89,10 @@ void publish_input(InputAction action) {
 
 void button_task(void*) {
     constexpr int64_t kDebounceUs = 30000;
-    constexpr int64_t kDoubleClickUs = 400000;
+    // A 400 ms release-to-release window was too strict on the single board
+    // key, especially while watching the timer. Keep navigation responsive
+    // while allowing a deliberate double click.
+    constexpr int64_t kDoubleClickUs = 650000;
     constexpr int64_t kLongPressUs = 800000;
     bool stable_pressed = false;
     bool raw_previous = false;

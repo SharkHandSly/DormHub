@@ -193,6 +193,8 @@ cJSON* state_to_json(const PersistentState& state) {
     add_number(focus, "break_minutes", state.focus.break_minutes);
     add_number(focus, "today_seconds", state.focus.today_focus_seconds);
     add_number(focus, "cycles", state.focus.completed_cycles);
+    add_number(focus, "remaining_seconds", state.focus.remaining_seconds);
+    add_number(focus, "status", static_cast<uint8_t>(state.focus.status));
     cJSON* history = cJSON_AddArrayToObject(focus, "history");
     for (const FocusDay& day : state.focus.history) {
         cJSON* item = cJSON_CreateObject();

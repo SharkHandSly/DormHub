@@ -10,7 +10,7 @@
 
 namespace dormhub {
 
-constexpr size_t kMaxCourses = 24;
+constexpr size_t kMaxCourses = 96;
 constexpr size_t kMaxCourseExceptions = 24;
 constexpr size_t kMaxTasks = 32;
 constexpr size_t kMaxAlarms = 16;
@@ -204,6 +204,7 @@ private:
     void roll_focus_day(int32_t day_key);
     PersistentState state_{};
     int active_alarm_{-1};
+    FocusStatus paused_focus_phase_{FocusStatus::kRunning};
     mutable StaticSemaphore_t mutex_storage_{};
     mutable SemaphoreHandle_t mutex_{nullptr};
 };

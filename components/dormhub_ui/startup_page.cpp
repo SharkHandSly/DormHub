@@ -283,7 +283,10 @@ esp_err_t update(const DashboardState& state) {
             std::snprintf(text, sizeof(text), "完成 %u 轮  |  今日 %lu 分钟", state.focus_cycles,
                           static_cast<unsigned long>(state.focus_today_seconds / 60));
             lv_label_set_text(s_secondary, text);
-            std::snprintf(text, sizeof(text), "科目 %s  |  双击开始/暂停", state.focus_subject);
+            std::snprintf(text, sizeof(text), state.focus_status == 0
+                                                   ? "科目 %s  |  双击开始"
+                                                   : "科目 %s  |  单击暂停/继续",
+                          state.focus_subject);
             lv_label_set_text(s_detail, text);
             break;
         case Page::kEnvironment:

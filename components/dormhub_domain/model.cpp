@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <new>
 
@@ -16,10 +17,11 @@ namespace {
 
 constexpr char kTag[] = "model";
 constexpr char kNamespace[] = "dormhub";
-constexpr char kStateKey[] = "state_v2";
+constexpr char kStateKey[] = "state_v3";
+constexpr char kSchema2StateKey[] = "state_v2";
 constexpr char kLegacyStateKey[] = "state_v1";
 constexpr uint32_t kMagic = 0x44485542;  // DHUB
-constexpr uint16_t kSchema = 2;
+constexpr uint16_t kSchema = 3;
 constexpr int64_t kDaySeconds = 24 * 60 * 60;
 
 struct LegacyCourse {
@@ -69,6 +71,31 @@ struct LegacyPersistentState {
     LegacyTaskItem tasks[12];
     LegacyAlarmItem alarms[8];
     LegacyFocusState focus;
+    uint32_t crc32;
+};
+
+// Exact schema-2 layout. The new class timetable needs more than the former
+// 24-course capacity, so migration reads the old blob separately and keeps
+// all non-course user data intact.
+struct Schema2PersistentState {
+    uint32_t magic;
+    uint16_t schema_version;
+    uint16_t size;
+    SemesterSettings semester;
+    uint8_t course_count;
+    uint8_t course_exception_count;
+    uint8_t task_count;
+    uint8_t alarm_count;
+    uint8_t dorm_item_count;
+    uint8_t reserved[3];
+    Course courses[24];
+    CourseException course_exceptions[kMaxCourseExceptions];
+    TaskItem tasks[kMaxTasks];
+    AlarmItem alarms[kMaxAlarms];
+    FocusState focus;
+    DormItem dorm_items[kMaxDormItems];
+    DeviceSettings settings;
+    ReaderState reader;
     uint32_t crc32;
 };
 
@@ -152,23 +179,53 @@ void Model::load_defaults() {
     state_.semester.end_epoch = 1798992000;    // 2027-01-04 local time
     state_.semester.total_weeks = 18;
 
-    state_.course_count = 5;
-    constexpr const char* names[]{"高等数学", "计算机系统", "大学英语", "大学物理", "项目实践"};
-    constexpr const char* rooms[]{"A-201", "B-305", "C-102", "实验室2", "工作室"};
-    constexpr const char* teachers[]{"张老师", "李老师", "王老师", "陈老师", "周老师"};
-    constexpr uint8_t weekdays[]{1, 2, 3, 4, 5};
-    for (size_t i = 0; i < state_.course_count; ++i) {
-        Course& course = state_.courses[i];
-        copy_text(course.name, sizeof(course.name), names[i]);
-        copy_text(course.room, sizeof(course.room), rooms[i]);
-        copy_text(course.teacher, sizeof(course.teacher), teachers[i]);
-        course.weekday = weekdays[i];
-        course.start_minute = 8 * 60 + 30;
-        course.end_minute = 10 * 60;
+    state_.course_count = 0;
+    auto add_course = [this](uint8_t weekday, const char* name, uint16_t start,
+                             uint16_t end) {
+        if (state_.course_count >= kMaxCourses) return;
+        Course& course = state_.courses[state_.course_count++];
+        course = {};
+        copy_text(course.name, sizeof(course.name), name);
+        copy_text(course.room, sizeof(course.room), "高一12班");
+        course.weekday = weekday;
+        course.start_minute = start;
+        course.end_minute = end;
         course.week_mask = 0x0003FFFF;
-        course.remind_minutes = 20;
+        course.remind_minutes = 10;
         course.parity = WeekParity::kEvery;
         course.enabled = 1;
+    };
+    constexpr uint16_t weekday_times[][2]{
+        {410, 450}, {450, 490}, {500, 540}, {550, 590}, {630, 670}, {680, 720},
+        {870, 910}, {920, 960}, {970, 1010}, {1010, 1060}, {1060, 1100}, {1110, 1150},
+    };
+    constexpr const char* weekday_subjects[5][12]{
+        {"英语", "数学", "历史", "物理", "外语", "化学", "语文", "生物", "无声自习", "无声自习", "语文", "化学"},
+        {"语文", "数学", "地理", "政治", "语文", "外语", "心/涯", "物理", "无声自习", "班会", "地理", "生物"},
+        {"英语", "语文", "历史", "化学", "外语", "数学", "美术", "音乐", "无声自习", "活动课", "历史", "政治"},
+        {"语文", "物理", "数学", "语文", "地理", "外语", "政治", "化学", "体育", "活动课", "物理", "英语"},
+        {"英语", "数学", "语文", "物理", "生物", "外语", "体育", "体育", "校本课", "大扫除", "数学", "数学"},
+    };
+    for (uint8_t day = 0; day < 5; ++day) {
+        for (size_t slot = 0; slot < std::size(weekday_times); ++slot) {
+            add_course(day + 1, weekday_subjects[day][slot], weekday_times[slot][0],
+                       weekday_times[slot][1]);
+        }
+        add_course(day + 1, "食堂用餐", 1150, 1190);
+        add_course(day + 1, "夜自习一", 1190, 1280);
+        add_course(day + 1, "夜自习二", 1290, 1350);
+    }
+    constexpr uint16_t saturday_times[][2]{
+        {410, 450}, {450, 490}, {500, 540}, {550, 590}, {610, 650}, {660, 700},
+        {870, 910}, {920, 960}, {970, 1040}, {1060, 1100}, {1110, 1150},
+    };
+    constexpr const char* saturday_subjects[]{
+        "语文", "物理", "生物", "语文", "政治", "英语", "数学", "地理",
+        "无声自习", "化学", "历史",
+    };
+    for (size_t slot = 0; slot < std::size(saturday_times); ++slot) {
+        add_course(6, saturday_subjects[slot], saturday_times[slot][0],
+                   saturday_times[slot][1]);
     }
 
     state_.task_count = 4;
@@ -299,30 +356,39 @@ esp_err_t Model::initialize() {
     }
     loaded.reset();
 
+    auto schema2 = std::unique_ptr<Schema2PersistentState>(
+        new (std::nothrow) Schema2PersistentState{});
+    if (!schema2) return ESP_ERR_NO_MEM;
+    const bool schema2_valid = load_blob(kSchema2StateKey, schema2.get(), sizeof(*schema2)) &&
+                               schema2->magic == kMagic && schema2->schema_version == 2 &&
+                               schema2->size == sizeof(*schema2) &&
+                               schema2->crc32 == calculate_crc(*schema2);
+
     auto legacy = std::unique_ptr<LegacyPersistentState>(
         new (std::nothrow) LegacyPersistentState{});
     if (!legacy) return ESP_ERR_NO_MEM;
-    const bool legacy_valid = load_blob(kLegacyStateKey, legacy.get(), sizeof(*legacy)) &&
+    const bool legacy_valid = !schema2_valid &&
+                              load_blob(kLegacyStateKey, legacy.get(), sizeof(*legacy)) &&
                               legacy->magic == kMagic && legacy->schema_version == 1 &&
                               legacy->size == sizeof(*legacy) &&
                               legacy->crc32 == calculate_crc(*legacy);
     load_defaults();
-    if (legacy_valid) {
+    if (schema2_valid) {
+        state_.semester = schema2->semester;
+        state_.task_count = std::min<uint8_t>(schema2->task_count, kMaxTasks);
+        std::copy_n(schema2->tasks, state_.task_count, state_.tasks);
+        state_.alarm_count = std::min<uint8_t>(schema2->alarm_count, kMaxAlarms);
+        std::copy_n(schema2->alarms, state_.alarm_count, state_.alarms);
+        state_.focus = schema2->focus;
+        state_.dorm_item_count = std::min<uint8_t>(schema2->dorm_item_count, kMaxDormItems);
+        std::copy_n(schema2->dorm_items, state_.dorm_item_count, state_.dorm_items);
+        state_.settings = schema2->settings;
+        state_.reader = schema2->reader;
+        ESP_LOGI(kTag,
+                 "Migrated schema 2 to 3: installed Grade 1 Class 12 timetable; "
+                 "preserved tasks, alarms, focus and settings");
+    } else if (legacy_valid) {
         state_.semester.start_epoch = legacy->semester_start_epoch;
-        state_.course_count = std::min<uint8_t>(legacy->course_count, kMaxCourses);
-        for (uint8_t i = 0; i < state_.course_count; ++i) {
-            const LegacyCourse& old = legacy->courses[i];
-            Course& course = state_.courses[i];
-            copy_text(course.name, sizeof(course.name), old.name);
-            copy_text(course.room, sizeof(course.room), old.room);
-            course.start_minute = old.start_minute;
-            course.end_minute = old.end_minute;
-            course.week_mask = old.week_mask;
-            course.weekday = old.weekday;
-            course.enabled = old.enabled;
-            course.remind_minutes = 20;
-            course.parity = WeekParity::kEvery;
-        }
         state_.task_count = std::min<uint8_t>(legacy->task_count, kMaxTasks);
         for (uint8_t i = 0; i < state_.task_count; ++i) {
             const LegacyTaskItem& old = legacy->tasks[i];
@@ -353,7 +419,7 @@ esp_err_t Model::initialize() {
         state_.focus.today_focus_seconds = legacy->focus.today_focus_seconds;
         state_.focus.completed_cycles = legacy->focus.completed_cycles;
         state_.focus.status = legacy->focus.status;
-        ESP_LOGI(kTag, "Migrated persistent data from schema 1 to schema 2");
+        ESP_LOGI(kTag, "Migrated persistent data from schema 1 to schema 3");
     } else {
         ESP_LOGI(kTag, "Installed complete DormHub starter data");
     }
@@ -635,6 +701,7 @@ esp_err_t Model::configure_focus(uint16_t work_minutes, uint16_t break_minutes,
     state_.focus.break_minutes = break_minutes;
     state_.focus.remaining_seconds = work_minutes * 60;
     state_.focus.status = FocusStatus::kIdle;
+    paused_focus_phase_ = FocusStatus::kRunning;
     copy_text(state_.focus.subject, sizeof(state_.focus.subject), subject);
     return save();
 }
@@ -647,9 +714,10 @@ esp_err_t Model::toggle_focus() {
         focus.status = FocusStatus::kRunning;
         focus.remaining_seconds = focus.work_minutes * 60;
     } else if (focus.status == FocusStatus::kRunning || focus.status == FocusStatus::kBreak) {
+        paused_focus_phase_ = focus.status;
         focus.status = FocusStatus::kPaused;
     } else {
-        focus.status = FocusStatus::kRunning;
+        focus.status = paused_focus_phase_;
     }
     return save();
 }
@@ -672,6 +740,7 @@ esp_err_t Model::stop_focus() {
     if (!guard.locked()) return guard.error();
     FocusState& focus = state_.focus;
     focus.status = FocusStatus::kIdle;
+    paused_focus_phase_ = FocusStatus::kRunning;
     focus.remaining_seconds = focus.work_minutes * 60;
     return save();
 }

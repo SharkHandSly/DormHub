@@ -4,9 +4,21 @@
 #include "dormhub/event_bus.hpp"
 #include "dormhub/model.hpp"
 #include "dormhub/storage.hpp"
+#include "esp_log.h"
 #include "esp_timer.h"
 
 namespace dormhub::focus {
+namespace {
+
+constexpr char kTag[] = "focus";
+
+const char* status_text(FocusStatus status) {
+    constexpr const char* names[]{"idle", "running", "paused", "break"};
+    const auto index = static_cast<unsigned>(status);
+    return index < 4 ? names[index] : "unknown";
+}
+
+}  // namespace
 
 esp_err_t configure(Preset preset, uint16_t work_minutes, uint16_t break_minutes,
                     const char* subject) {
@@ -15,7 +27,28 @@ esp_err_t configure(Preset preset, uint16_t work_minutes, uint16_t break_minutes
     return Model::instance().configure_focus(work_minutes, break_minutes, subject);
 }
 
-esp_err_t toggle() { return Model::instance().toggle_focus(); }
+esp_err_t toggle() {
+    Model& model = Model::instance();
+    FocusStatus before = FocusStatus::kIdle;
+    if (model.lock() == ESP_OK) {
+        before = model.state().focus.status;
+        model.unlock();
+    }
+    const esp_err_t result = model.toggle_focus();
+    if (result != ESP_OK) return result;
+    FocusStatus after = before;
+    if (model.lock() == ESP_OK) {
+        after = model.state().focus.status;
+        model.unlock();
+    }
+    ESP_LOGI(kTag, "timer %s -> %s", status_text(before), status_text(after));
+    Event event{};
+    event.type = EventType::kPomodoroUpdated;
+    event.source = EventSource::kFocus;
+    event.timestamp_us = esp_timer_get_time();
+    (void)EventBus::instance().publish(event, 0);
+    return ESP_OK;
+}
 esp_err_t complete() { return Model::instance().complete_focus(); }
 esp_err_t abandon() { return Model::instance().stop_focus(); }
 
