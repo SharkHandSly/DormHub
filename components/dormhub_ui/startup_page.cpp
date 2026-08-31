@@ -429,7 +429,7 @@ esp_err_t update(const DashboardState& state) {
             lv_label_set_text(s_secondary, text);
             std::snprintf(text, sizeof(text), state.focus_status == 0
                                                    ? "科目 %s  |  双击开始"
-                                                   : "科目 %s  |  单击暂停/继续",
+                                                   : "科目 %s  |  双击暂停/继续",
                           state.focus_subject);
             lv_label_set_text(s_detail, text);
             break;

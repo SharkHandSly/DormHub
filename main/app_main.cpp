@@ -521,14 +521,6 @@ private:
                 }
             }
         } else if (action == dormhub::board::InputAction::kNext) {
-            if (state_.page == dormhub::ui::Page::kFocus &&
-                (state_.focus_status == static_cast<uint8_t>(dormhub::FocusStatus::kRunning) ||
-                 state_.focus_status == static_cast<uint8_t>(dormhub::FocusStatus::kPaused) ||
-                 state_.focus_status == static_cast<uint8_t>(dormhub::FocusStatus::kBreak))) {
-                (void)dormhub::focus::toggle();
-                dirty_ = true;
-                return;
-            }
             const auto next = (static_cast<unsigned>(state_.page) + 1U) %
                               static_cast<unsigned>(dormhub::ui::Page::kCount);
             state_.page = static_cast<dormhub::ui::Page>(next);
