@@ -59,6 +59,12 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 烧录命令会同时写入 bootloader、分区表、OTA 初始数据、主固件和 `srmodels.bin`。USB 直接烧录与 SD OTA 都保留回滚能力。
 
+## 持续集成与发布
+
+GitHub Actions 会在推送到 `main`、提交 Pull Request 或手动触发时，使用固定的 ESP-IDF 5.5.1 完整离线构建项目，检查 4 MB OTA 分区上限，并保留 14 天可下载的 OTA 与完整烧录包。
+
+发布新版本时，先让 `CMakeLists.txt` 中的项目版本与标签一致，再推送形如 `v0.5.1` 的标签。发布工作流会重新干净构建，生成 OTA 固件、完整首次烧录包、SHA-256 校验文件和固件大小报告，并创建对应的 GitHub Release。
+
 ## 模块边界
 
 - `board_support` / `board_display` / `ui_port`：共享 I²C、RTC、SHTC3、电池、KEY、SDMMC、RLCD 和 LVGL。

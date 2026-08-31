@@ -1,5 +1,6 @@
 # ESP-IDF build output
 build/
+dist/
 sdkconfig
 sdkconfig.old
 dependencies.lock
@@ -10,4 +11,3 @@ managed_components/
 .vscode/
 *.swp
 .DS_Store
-
