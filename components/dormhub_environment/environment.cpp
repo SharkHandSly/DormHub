@@ -114,14 +114,12 @@ esp_err_t sample(time_t now) {
             const esp_err_t log_result = storage::append_environment(
                 now, reading.temperature_centi_c, reading.humidity_centi_percent,
                 reading.dewpoint_centi_c, comfort_text(reading.comfort));
-            if (log_result == ESP_OK || log_result == ESP_ERR_NOT_FOUND) {
-                s_history[s_history_write] = {now, reading.temperature_centi_c,
-                                              reading.humidity_centi_percent};
-                s_history_write = (s_history_write + 1) % kHistoryCapacity;
-                s_history_count = std::min(s_history_count + 1, kHistoryCapacity);
-                s_last_log = now;
-            }
-            else if (log_result != ESP_ERR_NOT_FOUND) {
+            s_history[s_history_write] = {now, reading.temperature_centi_c,
+                                          reading.humidity_centi_percent};
+            s_history_write = (s_history_write + 1) % kHistoryCapacity;
+            s_history_count = std::min(s_history_count + 1, kHistoryCapacity);
+            s_last_log = now;
+            if (log_result != ESP_OK && log_result != ESP_ERR_NOT_FOUND) {
                 ESP_LOGW(kTag, "environment log failed: %s", esp_err_to_name(log_result));
             }
         }

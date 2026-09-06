@@ -370,10 +370,18 @@ void refresh_task(void*) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     candidate = s_content;
     xSemaphoreGive(s_mutex);
+    const Content previous = candidate;
     const bool quote_ok = fetch_quote(candidate);
     const bool poem_ok = fetch_poem(candidate);
     const bool english_ok = fetch_english(candidate);
     const bool translation_ok = english_ok && fetch_translation(candidate);
+    if (english_ok && !translation_ok) {
+        std::snprintf(candidate.english, sizeof(candidate.english), "%s", previous.english);
+        std::snprintf(candidate.english_author, sizeof(candidate.english_author), "%s",
+                      previous.english_author);
+        std::snprintf(candidate.translation, sizeof(candidate.translation), "%s",
+                      previous.translation);
+    }
     time_t now = 0;
     time(&now);
     candidate.day_key = day_key(now);

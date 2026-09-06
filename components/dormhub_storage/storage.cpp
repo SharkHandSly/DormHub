@@ -131,6 +131,7 @@ cJSON* state_to_json(const PersistentState& state) {
         add_string(item, "name", course.name);
         add_string(item, "room", course.room);
         add_string(item, "teacher", course.teacher);
+        add_number(item, "id", course.id);
         add_number(item, "weekday", course.weekday);
         add_number(item, "start_minute", course.start_minute);
         add_number(item, "end_minute", course.end_minute);
@@ -146,6 +147,7 @@ cJSON* state_to_json(const PersistentState& state) {
         const CourseException& exception = state.course_exceptions[i];
         cJSON* item = cJSON_CreateObject();
         add_number(item, "date", exception.date_epoch);
+        add_number(item, "course_id", exception.course_id);
         add_string(item, "course", exception.course_name);
         add_string(item, "room", exception.room);
         add_number(item, "weekday", exception.weekday);
@@ -276,6 +278,7 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             read_text(item, "name", course.name, sizeof(course.name));
             read_text(item, "room", course.room, sizeof(course.room));
             read_text(item, "teacher", course.teacher, sizeof(course.teacher));
+            course.id = read_integer(item, "id", 0);
             course.weekday = read_integer(item, "weekday", 0);
             course.start_minute = read_integer(item, "start_minute", 0);
             course.end_minute = read_integer(item, "end_minute", 0);
@@ -295,6 +298,7 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             CourseException& exception = state.course_exceptions[state.course_exception_count++];
             exception = {};
             exception.date_epoch = read_integer(item, "date", 0);
+            exception.course_id = read_integer(item, "course_id", 0);
             read_text(item, "course", exception.course_name, sizeof(exception.course_name));
             read_text(item, "room", exception.room, sizeof(exception.room));
             exception.weekday = read_integer(item, "weekday", 0);

@@ -91,9 +91,14 @@ struct DashboardState {
     bool do_not_disturb;
     bool softap_enabled;
     char softap_ssid[33];
+    char web_password[33];
+    uint32_t ble_passkey;
     char power_state[20];
     bool microphone_active;
     bool alarm_ringing;
+    bool reminder_ringing;
+    char reminder_title[64];
+    char reminder_detail[96];
     Page page;
 };
 

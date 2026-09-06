@@ -29,6 +29,8 @@ lv_obj_t* s_secondary;
 lv_obj_t* s_detail;
 lv_obj_t* s_footer;
 lv_obj_t* s_alarm_overlay;
+lv_obj_t* s_alert_title;
+lv_obj_t* s_alert_help;
 lv_obj_t* s_timetable_page;
 lv_obj_t* s_timetable_table;
 
@@ -231,7 +233,9 @@ void create_page() {
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_RIGHT, 0);
     make_line(screen, 14, 43, 372, 2);
     s_page = make_label(screen, 14, 57, &dormhub_zh_16);
-    s_title = make_label(screen, 14, 83, &dormhub_zh_24);
+    // Page titles can contain API or user-provided Chinese text. The 16 px
+    // face contains the complete CJK range; the compact 24 px face does not.
+    s_title = make_label(screen, 14, 83, &dormhub_zh_16);
     lv_obj_set_width(s_title, 372);
     // Primary content is user-editable/imported. Use the complete CJK face so
     // arbitrary Chinese course, task and document names never render as boxes.
@@ -243,7 +247,7 @@ void create_page() {
     lv_obj_set_width(s_detail, 372);
     make_line(screen, 14, 249, 372, 2);
     s_footer = make_label(screen, 14, 264, &dormhub_zh_16);
-    lv_label_set_text(s_footer, "单击切页  双击操作  长按返回/语音");
+    lv_label_set_text(s_footer, "单击切页  双击操作  长按语音");
 
     create_timetable_page(screen);
 
@@ -253,10 +257,14 @@ void create_page() {
     lv_obj_set_size(s_alarm_overlay, 344, 160);
     lv_obj_set_style_border_color(s_alarm_overlay, kBlack, 0);
     lv_obj_set_style_border_width(s_alarm_overlay, 5, 0);
-    lv_obj_t* alarm = make_label(s_alarm_overlay, 110, 29, &dormhub_zh_24);
-    lv_label_set_text(alarm, "闹钟提醒");
-    lv_obj_t* help = make_label(s_alarm_overlay, 108, 83, &dormhub_zh_16);
-    lv_label_set_text(help, "单击稍后提醒  长按关闭");
+    s_alert_title = make_label(s_alarm_overlay, 24, 29, &dormhub_zh_16);
+    lv_obj_set_width(s_alert_title, 296);
+    lv_obj_set_style_text_align(s_alert_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_alert_title, "闹钟提醒");
+    s_alert_help = make_label(s_alarm_overlay, 24, 83, &dormhub_zh_16);
+    lv_obj_set_width(s_alert_help, 296);
+    lv_obj_set_style_text_align(s_alert_help, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_alert_help, "单击稍后提醒  长按关闭");
     lv_obj_add_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -507,18 +515,32 @@ esp_err_t update(const DashboardState& state) {
             std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
                           state.muted ? "静音" : "有声");
             lv_label_set_text(s_primary, text);
-            std::snprintf(text, sizeof(text), "免打扰%s  本地管理%s", state.do_not_disturb ? "开启" : "关闭",
-                          state.softap_enabled ? "开启" : "关闭");
+            if (state.softap_enabled) {
+                std::snprintf(text, sizeof(text), "免打扰%s  本地管理开启",
+                              state.do_not_disturb ? "开启" : "关闭");
+            } else {
+                std::snprintf(text, sizeof(text), "免打扰%s  BLE配对码 %06lu",
+                              state.do_not_disturb ? "开启" : "关闭",
+                              static_cast<unsigned long>(state.ble_passkey));
+            }
             lv_label_set_text(s_secondary, text);
-            std::snprintf(text, sizeof(text), "%s  192.168.4.1  麦克风%s", state.softap_ssid,
-                          state.microphone_active ? "使用中" : "关闭");
+            std::snprintf(text, sizeof(text), "管理密码 %s", state.web_password);
             lv_label_set_text(s_detail, text);
             break;
         default:
             break;
     }
-    if (state.alarm_ringing) lv_obj_remove_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
+    if (state.alarm_ringing) {
+        lv_label_set_text(s_alert_title, "闹钟提醒");
+        lv_label_set_text(s_alert_help, "单击稍后提醒  长按关闭");
+        lv_obj_remove_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
+    } else if (state.reminder_ringing) {
+        lv_label_set_text(s_alert_title, state.reminder_title);
+        lv_label_set_text(s_alert_help, state.reminder_detail);
+        lv_obj_remove_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_invalidate(lv_screen_active());
     UiPort_Unlock();
     return ESP_OK;

@@ -4,6 +4,7 @@
 #include <array>
 #include <dirent.h>
 #include <cstring>
+#include <sys/stat.h>
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -46,6 +47,11 @@ SemaphoreHandle_t s_sd_mutex;
 
 uint8_t bcd_to_binary(uint8_t value) {
     return static_cast<uint8_t>((value >> 4U) * 10U + (value & 0x0FU));
+}
+
+bool valid_bcd(uint8_t value, uint8_t maximum) {
+    return (value & 0x0fU) <= 9U && ((value >> 4U) & 0x0fU) <= 9U &&
+           bcd_to_binary(value) <= maximum;
 }
 
 uint8_t binary_to_bcd(int value) {
@@ -100,6 +106,7 @@ void button_task(void*) {
     int64_t pressed_at = 0;
     int64_t first_release_at = 0;
     bool waiting_second_click = false;
+    bool second_press_started = false;
     bool long_sent = false;
 
     while (true) {
@@ -112,26 +119,32 @@ void button_task(void*) {
         if (raw_pressed != stable_pressed && now - raw_changed_at >= kDebounceUs) {
             stable_pressed = raw_pressed;
             if (stable_pressed) {
+                if (waiting_second_click && now - first_release_at <= kDoubleClickUs) {
+                    waiting_second_click = false;
+                    second_press_started = true;
+                } else {
+                    second_press_started = false;
+                }
                 pressed_at = now;
                 long_sent = false;
             } else if (long_sent) {
+                second_press_started = false;
                 publish_input(InputAction::kVoiceStop);
+            } else if (second_press_started) {
+                second_press_started = false;
+                publish_input(InputAction::kPrimary);
             } else {
-                if (waiting_second_click && now - first_release_at <= kDoubleClickUs) {
-                    waiting_second_click = false;
-                    publish_input(InputAction::kPrimary);
-                } else {
-                    waiting_second_click = true;
-                    first_release_at = now;
-                }
+                waiting_second_click = true;
+                first_release_at = now;
             }
         }
         if (stable_pressed && !long_sent && now - pressed_at >= kLongPressUs) {
             waiting_second_click = false;
+            second_press_started = false;
             long_sent = true;
             publish_input(InputAction::kVoiceStart);
         }
-        if (waiting_second_click && now - first_release_at > kDoubleClickUs) {
+        if (waiting_second_click && !stable_pressed && now - first_release_at > kDoubleClickUs) {
             waiting_second_click = false;
             publish_input(InputAction::kNext);
         }
@@ -202,6 +215,13 @@ esp_err_t initialize_button() {
     return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+void prepare_sd_directories() {
+    constexpr const char* directories[]{"/sdcard/config", "/sdcard/data", "/sdcard/assets",
+                                         "/sdcard/assets/audio", "/sdcard/assets/books",
+                                         "/sdcard/logs", "/sdcard/backup"};
+    for (const char* directory : directories) (void)mkdir(directory, 0775);
+}
+
 void initialize_sd() {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.flags = SDMMC_HOST_FLAG_1BIT;
@@ -222,6 +242,7 @@ void initialize_sd() {
                                                      &mount, &s_sd_card);
     s_sd_mounted = result == ESP_OK;
     if (s_sd_mounted) {
+        prepare_sd_directories();
         ESP_LOGI(kTag, "SD card mounted");
     } else {
         ESP_LOGW(kTag, "SD unavailable; continuing offline: %s",
@@ -271,7 +292,15 @@ esp_err_t read_rtc(std::tm& value, bool& clock_valid) {
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_rtc, &start, 1, data,
                                                     sizeof(data), 1000),
                         kTag, "RTC read failed");
-    clock_valid = (data[0] & 0x80U) == 0U;
+    clock_valid = (data[0] & 0x80U) == 0U && valid_bcd(data[0] & 0x7fU, 59) &&
+                  valid_bcd(data[1] & 0x7fU, 59) && valid_bcd(data[2] & 0x3fU, 23) &&
+                  valid_bcd(data[3] & 0x3fU, 31) && (data[4] & 0x07U) <= 6U &&
+                  valid_bcd(data[5] & 0x1fU, 12) && (data[5] & 0x1fU) != 0 &&
+                  valid_bcd(data[6], 99);
+    if (!clock_valid) {
+        value = {};
+        return ESP_OK;
+    }
     value = {};
     value.tm_sec = bcd_to_binary(data[0] & 0x7FU);
     value.tm_min = bcd_to_binary(data[1] & 0x7FU);
@@ -281,12 +310,27 @@ esp_err_t read_rtc(std::tm& value, bool& clock_valid) {
     value.tm_mon = bcd_to_binary(data[5] & 0x1FU) - 1;
     value.tm_year = bcd_to_binary(data[6]) + 100;
     value.tm_isdst = 0;
+    std::tm normalized = value;
+    if (mktime(&normalized) == static_cast<time_t>(-1) ||
+        normalized.tm_year != value.tm_year || normalized.tm_mon != value.tm_mon ||
+        normalized.tm_mday != value.tm_mday || normalized.tm_hour != value.tm_hour ||
+        normalized.tm_min != value.tm_min || normalized.tm_sec != value.tm_sec) {
+        value = {};
+        clock_valid = false;
+    }
     return ESP_OK;
 }
 
 esp_err_t set_rtc(const std::tm& value) {
     if (s_rtc == nullptr) return ESP_ERR_INVALID_STATE;
-    if (value.tm_year < 100 || value.tm_year > 199) return ESP_ERR_INVALID_ARG;
+    std::tm normalized = value;
+    if (value.tm_year < 100 || value.tm_year > 199 || value.tm_mon < 0 ||
+        value.tm_mon > 11 || value.tm_mday < 1 || value.tm_hour < 0 ||
+        value.tm_hour > 23 || value.tm_min < 0 || value.tm_min > 59 ||
+        value.tm_sec < 0 || value.tm_sec > 59 ||
+        mktime(&normalized) == static_cast<time_t>(-1) ||
+        normalized.tm_year != value.tm_year || normalized.tm_mon != value.tm_mon ||
+        normalized.tm_mday != value.tm_mday) return ESP_ERR_INVALID_ARG;
     const uint8_t data[8]{
         0x04, binary_to_bcd(value.tm_sec), binary_to_bcd(value.tm_min),
         binary_to_bcd(value.tm_hour), binary_to_bcd(value.tm_mday),
@@ -301,17 +345,21 @@ esp_err_t read_environment(EnvironmentReading& value) {
     if (s_shtc3 == nullptr) return ESP_ERR_INVALID_STATE;
     const uint8_t wake[2]{0x35, 0x17};
     const uint8_t measure[2]{0x78, 0x66};
-    ESP_RETURN_ON_ERROR(i2c_master_transmit(s_shtc3, wake, sizeof(wake), 1000),
-                        kTag, "SHTC3 wake failed");
+    esp_err_t result = i2c_master_transmit(s_shtc3, wake, sizeof(wake), 1000);
+    if (result != ESP_OK) return result;
     vTaskDelay(pdMS_TO_TICKS(1));
-    ESP_RETURN_ON_ERROR(i2c_master_transmit(s_shtc3, measure, sizeof(measure), 1000),
-                        kTag, "SHTC3 measure command failed");
+    result = i2c_master_transmit(s_shtc3, measure, sizeof(measure), 1000);
+    if (result != ESP_OK) {
+        const uint8_t sleep[2]{0xB0, 0x98};
+        (void)i2c_master_transmit(s_shtc3, sleep, sizeof(sleep), 1000);
+        return result;
+    }
     vTaskDelay(pdMS_TO_TICKS(15));
     uint8_t data[6]{};
-    ESP_RETURN_ON_ERROR(i2c_master_receive(s_shtc3, data, sizeof(data), 1000),
-                        kTag, "SHTC3 read failed");
+    result = i2c_master_receive(s_shtc3, data, sizeof(data), 1000);
     const uint8_t sleep[2]{0xB0, 0x98};
     (void)i2c_master_transmit(s_shtc3, sleep, sizeof(sleep), 1000);
+    if (result != ESP_OK) return result;
     if (crc8(data, 2) != data[2] || crc8(data + 3, 2) != data[5]) {
         return ESP_ERR_INVALID_CRC;
     }
@@ -365,9 +413,14 @@ void sd_unlock() {
 const char* sd_mount_path() { return "/sdcard"; }
 
 esp_err_t sd_read_test() {
-    if (!s_sd_mounted || s_sd_card == nullptr) return ESP_ERR_NOT_FOUND;
     if (xSemaphoreTake(s_sd_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (!s_sd_mounted || s_sd_card == nullptr) {
+        initialize_sd();
+        const esp_err_t mount_result = s_sd_mounted ? ESP_OK : ESP_ERR_NOT_FOUND;
+        xSemaphoreGive(s_sd_mutex);
+        return mount_result;
     }
     esp_err_t result = sdmmc_get_status(s_sd_card);
     if (result == ESP_OK) {
@@ -378,6 +431,12 @@ esp_err_t sd_read_test() {
             (void)readdir(root);
             closedir(root);
         }
+    }
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "SD card removed or unhealthy; unmounting");
+        (void)esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
+        s_sd_card = nullptr;
+        s_sd_mounted = false;
     }
     xSemaphoreGive(s_sd_mutex);
     return result;

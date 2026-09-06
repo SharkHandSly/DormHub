@@ -77,8 +77,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" \
-            dist/*.bin dist/*.tar.gz dist/*-sha256.txt dist/*-size.txt \
-            --verify-tag \
-            --generate-notes \
-            --title "RLCD ${RELEASE_TAG}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/*.bin dist/*.tar.gz dist/*-sha256.txt dist/*-size.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/*.bin dist/*.tar.gz dist/*-sha256.txt dist/*-size.txt \
+              --verify-tag \
+              --generate-notes \
+              --title "RLCD ${RELEASE_TAG}"
+          fi

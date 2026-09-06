@@ -11,5 +11,7 @@ bool tick(time_t now, const std::tm& local);
 esp_err_t snooze(time_t now);
 void dismiss();
 bool ringing();
+void dismiss_reminder();
+bool reminder_active();
 
 }  // namespace dormhub::scheduler

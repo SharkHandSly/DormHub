@@ -137,7 +137,6 @@ static int set_drv_fs(i2s_chan_handle_t channel, bool playback, uint8_t slot_bit
             }
             ret = i2s_channel_reconfig_std_slot(channel, &slot_cfg);
             if (ret != ESP_OK) {
-                *(int *) 0 = 0;
                 return ESP_CODEC_DEV_DRV_ERR;
             }
             ret = i2s_channel_reconfig_std_clock(channel, &clk_cfg);

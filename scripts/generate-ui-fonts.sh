@@ -14,7 +14,7 @@ for size in 10 16 24; do
     if [[ "$size" == 10 || "$size" == 16 ]]; then
         # Both table cells and normal content can render imported names, so
         # include the complete CJK ranges instead of a fragile fixed subset.
-        charset=(--range 0x20-0x7E,0x3000-0x303F,0x3400-0x4DBF,0x4E00-0x9FFF,0xFF00-0xFFEF)
+        charset=(--range "0x20-0x7E,0x3000-0x303F,0x3400-0x4DBF,0x4E00-0x9FFF,0xFF00-0xFFEF")
     fi
     npx --yes lv_font_conv \
         --size "$size" --bpp 1 --format lvgl --no-kerning \

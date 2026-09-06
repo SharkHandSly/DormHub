@@ -1,14 +1,18 @@
 #include "dormhub/model.hpp"
+#include "dormhub/domain_logic.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <memory>
 #include <new>
+#include <unistd.h>
 
 #include "esp_crc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
 
@@ -20,9 +24,76 @@ constexpr char kNamespace[] = "dormhub";
 constexpr char kStateKey[] = "state_v3";
 constexpr char kSchema2StateKey[] = "state_v2";
 constexpr char kLegacyStateKey[] = "state_v1";
+constexpr char kStateFile[] = "/flash/config/state-v3.bin";
+constexpr char kStateTemporaryFile[] = "/flash/config/state-v3.bin.tmp";
+constexpr char kStateBackupFile[] = "/flash/config/state-v3.bin.bak";
 constexpr uint32_t kMagic = 0x44485542;  // DHUB
 constexpr uint16_t kSchema = 3;
 constexpr int64_t kDaySeconds = 24 * 60 * 60;
+constexpr uint8_t kMetadataVersion = 1;
+
+struct HeapStateDeleter {
+    void operator()(PersistentState* state) const { heap_caps_free(state); }
+};
+
+using HeapState = std::unique_ptr<PersistentState, HeapStateDeleter>;
+
+HeapState allocate_state() {
+    void* storage = heap_caps_malloc(sizeof(PersistentState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (storage == nullptr) storage = heap_caps_malloc(sizeof(PersistentState), MALLOC_CAP_8BIT);
+    return HeapState(static_cast<PersistentState*>(storage));
+}
+
+bool read_state_file(const char* path, PersistentState* state) {
+    FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return false;
+    const bool complete = std::fread(state, 1, sizeof(*state), file) == sizeof(*state) &&
+                          std::fgetc(file) == EOF;
+    std::fclose(file);
+    return complete;
+}
+
+esp_err_t write_state_blob(const PersistentState& state) {
+    (void)unlink(kStateTemporaryFile);
+    FILE* file = std::fopen(kStateTemporaryFile, "wb");
+    if (file == nullptr) return ESP_FAIL;
+    bool complete = std::fwrite(&state, 1, sizeof(state), file) == sizeof(state);
+    if (complete) complete = std::fflush(file) == 0;
+    if (complete) (void)fsync(fileno(file));
+    if (std::fclose(file) != 0) complete = false;
+    if (!complete) {
+        (void)unlink(kStateTemporaryFile);
+        return ESP_FAIL;
+    }
+
+    (void)unlink(kStateBackupFile);
+    const bool had_previous = rename(kStateFile, kStateBackupFile) == 0;
+    if (!had_previous && errno != ENOENT) {
+        (void)unlink(kStateTemporaryFile);
+        return ESP_FAIL;
+    }
+    if (rename(kStateTemporaryFile, kStateFile) != 0) {
+        if (had_previous) (void)rename(kStateBackupFile, kStateFile);
+        (void)unlink(kStateTemporaryFile);
+        return ESP_FAIL;
+    }
+    if (had_previous) (void)unlink(kStateBackupFile);
+    return ESP_OK;
+}
+
+void erase_legacy_nvs_states() {
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return;
+    bool changed = false;
+    for (const char* key : {kStateKey, kSchema2StateKey, kLegacyStateKey}) {
+        const esp_err_t result = nvs_erase_key(handle, key);
+        changed = changed || result == ESP_OK;
+    }
+    if (changed && nvs_commit(handle) != ESP_OK) {
+        ESP_LOGW(kTag, "Could not reclaim legacy NVS state entries");
+    }
+    nvs_close(handle);
+}
 
 struct LegacyCourse {
     char name[24];
@@ -139,6 +210,70 @@ bool correct_pdf_timetable(PersistentState& state) {
             }
         }
     }
+    return changed;
+}
+
+bool normalize_metadata(PersistentState& state) {
+    bool changed = false;
+    const bool legacy = state.reserved[0] != kMetadataVersion;
+    bool used_ids[kMaxCourses + 1]{};
+    uint8_t next_id = 1;
+    for (uint8_t i = 0; i < state.course_count; ++i) {
+        Course& course = state.courses[i];
+        if (legacy || course.id == 0 || course.id > kMaxCourses || used_ids[course.id]) {
+            while (next_id <= kMaxCourses && used_ids[next_id]) ++next_id;
+            course.id = next_id <= kMaxCourses ? next_id : static_cast<uint8_t>(i + 1);
+            changed = true;
+        }
+        used_ids[course.id] = true;
+        if (course.metadata_version != kMetadataVersion || course.reserved != 0) changed = true;
+        course.metadata_version = kMetadataVersion;
+        course.reserved = 0;
+    }
+    for (uint8_t i = 0; i < state.course_exception_count; ++i) {
+        CourseException& exception = state.course_exceptions[i];
+        bool course_id_exists = exception.course_id == 0;
+        for (uint8_t j = 0; j < state.course_count && !course_id_exists; ++j) {
+            course_id_exists = state.courses[j].id == exception.course_id;
+        }
+        if (legacy || exception.course_id > kMaxCourses || !course_id_exists ||
+            (exception.course_id == 0 &&
+             exception.type != CourseExceptionType::kMakeup)) {
+            exception.course_id = 0;
+            if (exception.type != CourseExceptionType::kMakeup) {
+                for (uint8_t j = 0; j < state.course_count; ++j) {
+                    const Course& course = state.courses[j];
+                    if (course.weekday == exception.weekday &&
+                        std::strcmp(course.name, exception.course_name) == 0) {
+                        exception.course_id = course.id;
+                        break;
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    for (uint8_t i = 0; i < state.task_count; ++i) {
+        TaskItem& task = state.tasks[i];
+        if (legacy || task.metadata_version != kMetadataVersion) {
+            task.reminder_fired = 0;
+            changed = true;
+        }
+        if (task.metadata_version != kMetadataVersion || task.reserved != 0) changed = true;
+        task.metadata_version = kMetadataVersion;
+        task.reserved = 0;
+    }
+    if (legacy || (state.focus.paused_phase != FocusStatus::kRunning &&
+                   state.focus.paused_phase != FocusStatus::kBreak)) {
+        state.focus.paused_phase = state.focus.status == FocusStatus::kBreak
+                                       ? FocusStatus::kBreak : FocusStatus::kRunning;
+        changed = true;
+    }
+    if (state.reserved[0] != kMetadataVersion || state.reserved[1] != 0 ||
+        state.reserved[2] != 0) changed = true;
+    state.reserved[0] = kMetadataVersion;
+    state.reserved[1] = 0;
+    state.reserved[2] = 0;
     return changed;
 }
 
@@ -275,6 +410,7 @@ void Model::load_defaults() {
     state_.focus.break_minutes = 5;
     state_.focus.remaining_seconds = 25 * 60;
     state_.focus.status = FocusStatus::kIdle;
+    state_.focus.paused_phase = FocusStatus::kRunning;
 
     state_.dorm_item_count = 3;
     copy_text(state_.dorm_items[0].title, sizeof(state_.dorm_items[0].title), "宿舍值日");
@@ -294,6 +430,7 @@ void Model::load_defaults() {
     state_.settings.sleep_timeout_seconds = 900;
     state_.settings.volume_percent = 60;
     state_.settings.softap_enabled = 1;
+    (void)normalize_metadata(state_);
     state_.crc32 = calculate_crc(state_);
 }
 
@@ -348,7 +485,10 @@ bool Model::validate(const PersistentState& state) {
     if (!has_terminator(state.focus.subject, sizeof(state.focus.subject)) ||
         state.focus.work_minutes == 0 || state.focus.work_minutes > 180 ||
         state.focus.break_minutes == 0 || state.focus.break_minutes > 60 ||
-        static_cast<uint8_t>(state.focus.status) > 3) return false;
+        static_cast<uint8_t>(state.focus.status) > 3 ||
+        (state.reserved[0] == kMetadataVersion &&
+         state.focus.paused_phase != FocusStatus::kRunning &&
+         state.focus.paused_phase != FocusStatus::kBreak)) return false;
     for (uint8_t i = 0; i < state.dorm_item_count; ++i) {
         const DormItem& item = state.dorm_items[i];
         if (!has_terminator(item.title, sizeof(item.title)) ||
@@ -375,12 +515,48 @@ esp_err_t Model::initialize() {
     // corrupt the scheduler/log locks before the application task starts.
     auto loaded = std::unique_ptr<PersistentState>(new (std::nothrow) PersistentState{});
     if (!loaded) return ESP_ERR_NO_MEM;
+    const char* recovered_path = nullptr;
+    for (const char* path : {kStateFile, kStateTemporaryFile, kStateBackupFile}) {
+        if (read_state_file(path, loaded.get()) && validate(*loaded)) {
+            recovered_path = path;
+            break;
+        }
+    }
+    if (recovered_path != nullptr) {
+        state_ = *loaded;
+        const bool metadata_changed = normalize_metadata(state_);
+        const bool timetable_changed = correct_pdf_timetable(state_);
+        if (timetable_changed) {
+            ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
+        }
+        if (std::strcmp(recovered_path, kStateFile) != 0 || metadata_changed ||
+            timetable_changed) {
+            // Install the in-memory validated copy through the same atomic path.
+            // This avoids deleting the only good temporary/backup copy before a
+            // replacement is durable.
+            const esp_err_t recovery_result = save();
+            if (recovery_result != ESP_OK) return recovery_result;
+        } else {
+            (void)unlink(kStateTemporaryFile);
+            (void)unlink(kStateBackupFile);
+        }
+        erase_legacy_nvs_states();
+        ESP_LOGI(kTag, "Persistent state restored from wear-levelled flash: courses=%u tasks=%u alarms=%u tools=%u",
+                 state_.course_count, state_.task_count, state_.alarm_count,
+                 state_.dorm_item_count);
+        return ESP_OK;
+    }
+
     if (load_blob(kStateKey, loaded.get(), sizeof(*loaded)) && validate(*loaded)) {
         state_ = *loaded;
+        (void)normalize_metadata(state_);
         if (correct_pdf_timetable(state_)) {
             ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
         }
-        ESP_LOGI(kTag, "Persistent state restored: courses=%u tasks=%u alarms=%u tools=%u",
+        const esp_err_t migration_result = save();
+        if (migration_result != ESP_OK) return migration_result;
+        erase_legacy_nvs_states();
+        ESP_LOGI(kTag, "Persistent state migrated from NVS: courses=%u tasks=%u alarms=%u tools=%u",
                  state_.course_count, state_.task_count, state_.alarm_count,
                  state_.dorm_item_count);
         return ESP_OK;
@@ -455,7 +631,10 @@ esp_err_t Model::initialize() {
     } else {
         ESP_LOGI(kTag, "Installed complete DormHub starter data");
     }
-    return save();
+    (void)normalize_metadata(state_);
+    const esp_err_t result = save();
+    if (result == ESP_OK) erase_legacy_nvs_states();
+    return result;
 }
 
 esp_err_t Model::lock(uint32_t timeout_ms) const {
@@ -476,28 +655,48 @@ esp_err_t Model::save() {
     state_.schema_version = kSchema;
     state_.size = sizeof(state_);
     state_.crc32 = calculate_crc(state_);
-    nvs_handle_t handle = 0;
-    esp_err_t result = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (result != ESP_OK) return result;
-    result = nvs_set_blob(handle, kStateKey, &state_, sizeof(state_));
-    if (result == ESP_OK) result = nvs_commit(handle);
-    nvs_close(handle);
+    const esp_err_t result = write_state_blob(state_);
+    if (result != ESP_OK) {
+        HeapState committed = allocate_state();
+        if (committed && read_state_file(kStateFile, committed.get()) && validate(*committed)) {
+            state_ = *committed;
+            active_alarm_ = -1;
+        }
+    }
     return result;
 }
 
 esp_err_t Model::replace(const PersistentState& replacement) {
     const esp_err_t lock_result = lock();
     if (lock_result != ESP_OK) return lock_result;
-    PersistentState candidate = replacement;
-    candidate.magic = kMagic;
-    candidate.schema_version = kSchema;
-    candidate.size = sizeof(candidate);
-    candidate.crc32 = calculate_crc(candidate);
-    if (!validate(candidate)) { unlock(); return ESP_ERR_INVALID_ARG; }
-    const PersistentState previous = state_;
-    state_ = candidate;
-    const esp_err_t result = save();
-    if (result != ESP_OK) state_ = previous;
+    HeapState candidate = allocate_state();
+    if (!candidate) {
+        unlock();
+        return ESP_ERR_NO_MEM;
+    }
+    *candidate = replacement;
+    (void)normalize_metadata(*candidate);
+    const size_t password_length = strnlen(candidate->settings.web_password,
+                                           sizeof(candidate->settings.web_password));
+    if (password_length < 12 &&
+        (password_length != 9 ||
+         std::memcmp(candidate->settings.web_password, "dormhub42", 10) != 0)) {
+        unlock();
+        return ESP_ERR_INVALID_ARG;
+    }
+    candidate->magic = kMagic;
+    candidate->schema_version = kSchema;
+    candidate->size = sizeof(*candidate);
+    candidate->crc32 = calculate_crc(*candidate);
+    if (!validate(*candidate)) {
+        unlock();
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_err_t result = write_state_blob(*candidate);
+    if (result == ESP_OK) {
+        state_ = *candidate;
+        active_alarm_ = -1;
+    }
     unlock();
     return result;
 }
@@ -510,13 +709,13 @@ esp_err_t Model::reset_defaults() {
 }
 
 int Model::semester_week(time_t now) const {
-    if (now < state_.semester.start_epoch) return 1;
-    const int week = static_cast<int>((now - state_.semester.start_epoch) / (7 * kDaySeconds)) + 1;
-    return std::clamp(week, 1, std::max(1, static_cast<int>(state_.semester.total_weeks)));
+    return logic::semester_week(now, state_.semester.start_epoch, state_.semester.end_epoch,
+                                state_.semester.total_weeks);
 }
 
 int Model::next_course_index(const std::tm& local, time_t now) const {
     const int week = semester_week(now);
+    if (week == 0) return -1;
     int best = -1;
     int best_delta = 8 * 24 * 60;
     const int current_minute = local.tm_hour * 60 + local.tm_min;
@@ -558,6 +757,7 @@ esp_err_t Model::add_course(const Course& course) {
     if (!guard.locked()) return guard.error();
     if (state_.course_count >= kMaxCourses) return ESP_ERR_NO_MEM;
     state_.courses[state_.course_count++] = course;
+    (void)normalize_metadata(state_);
     return save();
 }
 
@@ -565,7 +765,10 @@ esp_err_t Model::update_course(size_t index, const Course& course) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (index >= state_.course_count) return ESP_ERR_NOT_FOUND;
+    const uint8_t stable_id = state_.courses[index].id;
     state_.courses[index] = course;
+    state_.courses[index].id = stable_id;
+    state_.courses[index].metadata_version = kMetadataVersion;
     return save();
 }
 
@@ -573,9 +776,27 @@ esp_err_t Model::remove_course(size_t index) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (index >= state_.course_count) return ESP_ERR_NOT_FOUND;
+    const uint8_t removed_id = state_.courses[index].id;
+    char removed_name[sizeof(Course::name)]{};
+    copy_text(removed_name, sizeof(removed_name), state_.courses[index].name);
     for (size_t i = index + 1; i < state_.course_count; ++i) state_.courses[i - 1] = state_.courses[i];
     --state_.course_count;
     state_.courses[state_.course_count] = {};
+    for (size_t i = 0; i < state_.course_exception_count;) {
+        const CourseException& exception = state_.course_exceptions[i];
+        const bool belongs_to_removed = exception.course_id == removed_id ||
+            (exception.course_id == 0 &&
+             std::strcmp(exception.course_name, removed_name) == 0);
+        if (!belongs_to_removed) {
+            ++i;
+            continue;
+        }
+        for (size_t j = i + 1; j < state_.course_exception_count; ++j) {
+            state_.course_exceptions[j - 1] = state_.course_exceptions[j];
+        }
+        --state_.course_exception_count;
+        state_.course_exceptions[state_.course_exception_count] = {};
+    }
     return save();
 }
 
@@ -584,6 +805,7 @@ esp_err_t Model::add_course_exception(const CourseException& exception) {
     if (!guard.locked()) return guard.error();
     if (state_.course_exception_count >= kMaxCourseExceptions) return ESP_ERR_NO_MEM;
     state_.course_exceptions[state_.course_exception_count++] = exception;
+    (void)normalize_metadata(state_);
     return save();
 }
 
@@ -592,6 +814,7 @@ esp_err_t Model::add_task(const TaskItem& task) {
     if (!guard.locked()) return guard.error();
     if (state_.task_count >= kMaxTasks) return ESP_ERR_NO_MEM;
     state_.tasks[state_.task_count++] = task;
+    (void)normalize_metadata(state_);
     return save();
 }
 
@@ -600,6 +823,7 @@ esp_err_t Model::update_task(size_t index, const TaskItem& task) {
     if (!guard.locked()) return guard.error();
     if (index >= state_.task_count) return ESP_ERR_NOT_FOUND;
     state_.tasks[index] = task;
+    (void)normalize_metadata(state_);
     return save();
 }
 
@@ -622,6 +846,7 @@ esp_err_t Model::toggle_next_task() {
     if (task.repeat != RepeatRule::kNone && task.due_epoch > 0) {
         task.due_epoch = advance_repeat(task.due_epoch, task.repeat);
         if (task.reminder_epoch > 0) task.reminder_epoch = advance_repeat(task.reminder_epoch, task.repeat);
+        task.reminder_fired = 0;
     } else {
         task.completed = 1;
         task.status = TaskStatus::kCompleted;
@@ -687,8 +912,10 @@ bool Model::check_alarm(time_t now, const std::tm& local) {
     for (uint8_t i = 0; i < state_.alarm_count; ++i) {
         AlarmItem& alarm = state_.alarms[i];
         if (alarm.enabled == 0) continue;
-        bool due = alarm.one_shot_epoch > 0 && now >= alarm.one_shot_epoch;
-        if (alarm.weekday_mask != 0) {
+        const bool scheduled_once = alarm.one_shot_epoch > 0;
+        bool due = scheduled_once && now >= alarm.one_shot_epoch;
+        if (scheduled_once && !due) continue;
+        if (!scheduled_once && alarm.weekday_mask != 0) {
             const int minute = local.tm_hour * 60 + local.tm_min;
             due = (alarm.weekday_mask & (1U << local.tm_wday)) != 0 &&
                   minute == alarm.minute_of_day && alarm.fired_latch == 0;
@@ -697,12 +924,44 @@ bool Model::check_alarm(time_t now, const std::tm& local) {
         if (due) {
             active_alarm_ = i;
             alarm.fired_latch = 1;
-            if (alarm.one_shot_epoch > 0) alarm.enabled = 0;
-            (void)save();
+            if (scheduled_once) {
+                alarm.one_shot_epoch = 0;
+                if (alarm.weekday_mask == 0) alarm.enabled = 0;
+            }
+            if (save() != ESP_OK) {
+                active_alarm_ = -1;
+                return false;
+            }
             return true;
         }
     }
     return false;
+}
+
+bool Model::check_task_reminder(time_t now, uint8_t& task_index) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return false;
+    for (uint8_t i = 0; i < state_.task_count; ++i) {
+        TaskItem& task = state_.tasks[i];
+        if (!logic::task_reminder_due(now, task.reminder_epoch,
+                                      task.status == TaskStatus::kOpen,
+                                      task.completed != 0, task.reminder_fired != 0)) {
+            continue;
+        }
+        task.reminder_fired = 1;
+        if (save() != ESP_OK) return false;
+        task_index = i;
+        return true;
+    }
+    return false;
+}
+
+esp_err_t Model::rearm_task_reminder(size_t index) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    if (index >= state_.task_count) return ESP_ERR_NOT_FOUND;
+    state_.tasks[index].reminder_fired = 0;
+    return save();
 }
 
 esp_err_t Model::snooze_active_alarm(time_t now) {
@@ -712,7 +971,7 @@ esp_err_t Model::snooze_active_alarm(time_t now) {
     AlarmItem& alarm = state_.alarms[active_alarm_];
     alarm.one_shot_epoch = now + std::max<uint16_t>(1, alarm.snooze_minutes) * 60;
     alarm.enabled = 1;
-    alarm.fired_latch = 0;
+    alarm.fired_latch = 1;
     active_alarm_ = -1;
     return save();
 }
@@ -733,7 +992,7 @@ esp_err_t Model::configure_focus(uint16_t work_minutes, uint16_t break_minutes,
     state_.focus.break_minutes = break_minutes;
     state_.focus.remaining_seconds = work_minutes * 60;
     state_.focus.status = FocusStatus::kIdle;
-    paused_focus_phase_ = FocusStatus::kRunning;
+    state_.focus.paused_phase = FocusStatus::kRunning;
     copy_text(state_.focus.subject, sizeof(state_.focus.subject), subject);
     return save();
 }
@@ -746,10 +1005,10 @@ esp_err_t Model::toggle_focus() {
         focus.status = FocusStatus::kRunning;
         focus.remaining_seconds = focus.work_minutes * 60;
     } else if (focus.status == FocusStatus::kRunning || focus.status == FocusStatus::kBreak) {
-        paused_focus_phase_ = focus.status;
+        focus.paused_phase = focus.status;
         focus.status = FocusStatus::kPaused;
     } else {
-        focus.status = paused_focus_phase_;
+        focus.status = focus.paused_phase;
     }
     return save();
 }
@@ -758,11 +1017,13 @@ esp_err_t Model::complete_focus() {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     FocusState& focus = state_.focus;
-    if (focus.status != FocusStatus::kRunning && focus.status != FocusStatus::kPaused) {
+    if (focus.status != FocusStatus::kRunning &&
+        (focus.status != FocusStatus::kPaused || focus.paused_phase != FocusStatus::kRunning)) {
         return ESP_ERR_INVALID_STATE;
     }
     ++focus.completed_cycles;
     focus.status = FocusStatus::kBreak;
+    focus.paused_phase = FocusStatus::kBreak;
     focus.remaining_seconds = focus.break_minutes * 60;
     return save();
 }
@@ -772,7 +1033,7 @@ esp_err_t Model::stop_focus() {
     if (!guard.locked()) return guard.error();
     FocusState& focus = state_.focus;
     focus.status = FocusStatus::kIdle;
-    paused_focus_phase_ = FocusStatus::kRunning;
+    focus.paused_phase = FocusStatus::kRunning;
     focus.remaining_seconds = focus.work_minutes * 60;
     return save();
 }
@@ -793,25 +1054,31 @@ bool Model::tick_focus(uint32_t elapsed_seconds, int32_t day_key) {
     roll_focus_day(day_key);
     FocusState& focus = state_.focus;
     if (focus.status != FocusStatus::kRunning && focus.status != FocusStatus::kBreak) return false;
-    if (focus.status == FocusStatus::kRunning) {
-        focus.today_focus_seconds += elapsed_seconds;
-        focus.history[0].focus_seconds += elapsed_seconds;
+    bool phase_changed = false;
+    while (elapsed_seconds > 0) {
+        const uint32_t consumed = std::min(elapsed_seconds, focus.remaining_seconds);
+        if (focus.status == FocusStatus::kRunning) {
+            focus.today_focus_seconds += consumed;
+            focus.history[0].focus_seconds += consumed;
+        }
+        focus.remaining_seconds -= consumed;
+        elapsed_seconds -= consumed;
+        if (focus.remaining_seconds > 0) break;
+        phase_changed = true;
+        if (focus.status == FocusStatus::kRunning) {
+            ++focus.completed_cycles;
+            ++focus.history[0].completed_cycles;
+            focus.status = FocusStatus::kBreak;
+            focus.paused_phase = FocusStatus::kBreak;
+            focus.remaining_seconds = static_cast<uint32_t>(focus.break_minutes) * 60U;
+        } else {
+            focus.status = FocusStatus::kRunning;
+            focus.paused_phase = FocusStatus::kRunning;
+            focus.remaining_seconds = static_cast<uint32_t>(focus.work_minutes) * 60U;
+        }
     }
-    if (focus.remaining_seconds > elapsed_seconds) {
-        focus.remaining_seconds -= elapsed_seconds;
-        return false;
-    }
-    if (focus.status == FocusStatus::kRunning) {
-        ++focus.completed_cycles;
-        ++focus.history[0].completed_cycles;
-        focus.status = FocusStatus::kBreak;
-        focus.remaining_seconds = focus.break_minutes * 60;
-    } else {
-        focus.status = FocusStatus::kRunning;
-        focus.remaining_seconds = focus.work_minutes * 60;
-    }
-    (void)save();
-    return true;
+    if (phase_changed && save() != ESP_OK) return false;
+    return phase_changed;
 }
 
 esp_err_t Model::add_dorm_item(const DormItem& item) {
@@ -839,8 +1106,16 @@ esp_err_t Model::toggle_dorm_item(size_t index) {
 esp_err_t Model::set_settings(const DeviceSettings& settings) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
+    const size_t password_length = strnlen(settings.web_password,
+                                           sizeof(settings.web_password));
     if (settings.volume_percent > 100 || settings.quiet_start_minute >= 1440 ||
-        settings.quiet_end_minute >= 1440) return ESP_ERR_INVALID_ARG;
+        settings.quiet_end_minute >= 1440 ||
+        password_length == sizeof(settings.web_password) ||
+        (password_length < 12 &&
+         (password_length != 9 ||
+          std::memcmp(settings.web_password, "dormhub42", 10) != 0))) {
+        return ESP_ERR_INVALID_ARG;
+    }
     state_.settings = settings;
     return save();
 }

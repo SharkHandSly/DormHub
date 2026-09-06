@@ -18,7 +18,7 @@ constexpr size_t kMaxDormItems = 24;
 constexpr size_t kFocusHistoryDays = 7;
 
 enum class WeekParity : uint8_t { kEvery, kOdd, kEven };
-enum class CourseExceptionType : uint8_t { kReschedule, kCancelled, kMakeup };
+enum class CourseExceptionType : uint8_t { kCancelled, kReschedule, kMakeup };
 enum class TaskType : uint8_t { kTodo, kHomework, kExam, kEvent };
 enum class TaskStatus : uint8_t { kOpen, kCompleted, kCancelled };
 enum class RepeatRule : uint8_t { kNone, kDaily, kWeekdays, kWeekly, kMonthly };
@@ -51,6 +51,9 @@ struct Course {
     uint8_t weekday;
     WeekParity parity;
     uint8_t enabled;
+    uint8_t id;
+    uint8_t metadata_version;
+    uint8_t reserved;
 };
 
 struct CourseException {
@@ -62,6 +65,7 @@ struct CourseException {
     uint8_t weekday;
     CourseExceptionType type;
     uint8_t enabled;
+    uint8_t course_id;
 };
 
 struct TaskItem {
@@ -75,6 +79,9 @@ struct TaskItem {
     RepeatRule repeat;
     uint8_t priority;
     uint8_t completed;
+    uint8_t reminder_fired;
+    uint8_t metadata_version;
+    uint8_t reserved;
 };
 
 struct AlarmItem {
@@ -103,6 +110,7 @@ struct FocusState {
     uint32_t today_focus_seconds;
     uint16_t completed_cycles;
     FocusStatus status;
+    FocusStatus paused_phase;
     FocusDay history[kFocusHistoryDays];
 };
 
@@ -156,6 +164,14 @@ struct PersistentState {
     uint32_t crc32;
 };
 
+// These records are persisted as a binary image. Reusing explicit padding for
+// metadata must never silently change their legacy layout.
+static_assert(sizeof(Course) == 120, "Course persistence layout changed");
+static_assert(sizeof(CourseException) == 88, "CourseException persistence layout changed");
+static_assert(sizeof(TaskItem) == 264, "TaskItem persistence layout changed");
+static_assert(sizeof(FocusState) == 148, "FocusState persistence layout changed");
+static_assert(sizeof(PersistentState) == 25656, "PersistentState layout changed");
+
 class Model final {
 public:
     static Model& instance();
@@ -183,6 +199,8 @@ public:
     esp_err_t remove_alarm(size_t index);
     esp_err_t create_or_cancel_quick_alarm(time_t now);
     bool check_alarm(time_t now, const std::tm& local);
+    bool check_task_reminder(time_t now, uint8_t& task_index);
+    esp_err_t rearm_task_reminder(size_t index);
     esp_err_t snooze_active_alarm(time_t now);
     void dismiss_alarm();
     esp_err_t configure_focus(uint16_t work_minutes, uint16_t break_minutes,
@@ -204,7 +222,6 @@ private:
     void roll_focus_day(int32_t day_key);
     PersistentState state_{};
     int active_alarm_{-1};
-    FocusStatus paused_focus_phase_{FocusStatus::kRunning};
     mutable StaticSemaphore_t mutex_storage_{};
     mutable SemaphoreHandle_t mutex_{nullptr};
 };

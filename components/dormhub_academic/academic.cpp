@@ -1,4 +1,5 @@
 #include "dormhub/academic.hpp"
+#include "dormhub/domain_logic.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -42,7 +43,7 @@ CourseOccurrence find(time_t now, const std::tm& local, int first_day, int last_
         std::tm candidate_local{};
         localtime_r(&date, &candidate_local);
         const int week = Model::instance().semester_week(date);
-        for (uint8_t i = 0; i < state.course_count; ++i) {
+        for (uint8_t i = 0; week > 0 && i < state.course_count; ++i) {
             Course candidate = state.courses[i];
             if (candidate.weekday != candidate_local.tm_wday || !course_runs(candidate, week)) continue;
             bool cancelled = false;
@@ -50,7 +51,9 @@ CourseOccurrence find(time_t now, const std::tm& local, int first_day, int last_
             for (uint8_t j = 0; j < state.course_exception_count; ++j) {
                 const CourseException& exception = state.course_exceptions[j];
                 if (exception.enabled == 0 || !same_day(exception.date_epoch, date) ||
-                    std::strcmp(exception.course_name, candidate.name) != 0) continue;
+                    (exception.course_id != 0 ? exception.course_id != candidate.id
+                                              : std::strcmp(exception.course_name,
+                                                            candidate.name) != 0)) continue;
                 if (exception.type == CourseExceptionType::kCancelled) cancelled = true;
                 else if (exception.type == CourseExceptionType::kReschedule) {
                     candidate.start_minute = exception.start_minute;
@@ -64,9 +67,12 @@ CourseOccurrence find(time_t now, const std::tm& local, int first_day, int last_
             if (cancelled) continue;
             const time_t start = date + candidate.start_minute * 60;
             const time_t end = date + candidate.end_minute * 60;
-            if (end <= now) continue;
+            if (start < now || end <= now) continue;
             if (!best.valid || start < best.start_epoch) {
-                best = {candidate, start, end, static_cast<int32_t>((start - now) / 60), changed, true};
+                const int32_t minutes_until = start >= now
+                    ? static_cast<int32_t>((start - now + 59) / 60) : -1;
+                best = {candidate, start, end, minutes_until,
+                        changed, true};
             }
         }
         for (uint8_t j = 0; j < state.course_exception_count; ++j) {
@@ -82,8 +88,11 @@ CourseOccurrence find(time_t now, const std::tm& local, int first_day, int last_
             candidate.enabled = 1;
             const time_t start = date + candidate.start_minute * 60;
             const time_t end = date + candidate.end_minute * 60;
-            if (end > now && (!best.valid || start < best.start_epoch)) {
-                best = {candidate, start, end, static_cast<int32_t>((start - now) / 60), true, true};
+            if (start >= now && end > now && (!best.valid || start < best.start_epoch)) {
+                const int32_t minutes_until = start >= now
+                    ? static_cast<int32_t>((start - now + 59) / 60) : -1;
+                best = {candidate, start, end, minutes_until,
+                        true, true};
             }
         }
     }
@@ -93,7 +102,9 @@ CourseOccurrence find(time_t now, const std::tm& local, int first_day, int last_
 
 }  // namespace
 
-CourseOccurrence next_course(time_t now, const std::tm& local) { return find(now, local, 0, 7); }
+CourseOccurrence next_course(time_t now, const std::tm& local) {
+    return find(now, local, 0, 32 * 7);
+}
 
 CourseOccurrence tomorrow_first_course(time_t now, const std::tm& local) {
     return find(now, local, 1, 1);
@@ -107,7 +118,8 @@ TaskSummary summarize_tasks(time_t now, const std::tm& local) {
     const PersistentState& state = model.state();
     const time_t today = midnight(local);
     const time_t tomorrow = today + 86400;
-    const time_t week_end = today + (7 - local.tm_wday) * 86400;
+    const int days_until_next_monday = logic::days_until_next_monday(local.tm_wday);
+    const time_t week_end = today + days_until_next_monday * 86400;
     for (uint8_t i = 0; i < state.task_count; ++i) {
         const TaskItem& task = state.tasks[i];
         if (task.status != TaskStatus::kOpen || task.completed != 0) continue;

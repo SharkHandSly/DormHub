@@ -13,6 +13,7 @@ namespace {
 constexpr char kTag[] = "power";
 State s_state = State::kActive;
 int64_t s_last_activity_us;
+bool s_low_battery_latched;
 
 void transition(State next) {
     if (next == s_state) return;
@@ -35,6 +36,7 @@ void transition(State next) {
 esp_err_t initialize() {
     s_state = State::kActive;
     s_last_activity_us = esp_timer_get_time();
+    s_low_battery_latched = false;
     return ESP_OK;
 }
 
@@ -45,7 +47,9 @@ void notify_activity() {
 
 State update(uint8_t battery_percent, bool battery_valid, bool focus_active,
              bool alarm_active) {
-    if (battery_valid && battery_percent <= 10) {
+    if (battery_valid && battery_percent <= 10) s_low_battery_latched = true;
+    else if (battery_valid && battery_percent >= 15) s_low_battery_latched = false;
+    if (s_low_battery_latched) {
         transition(State::kLowBattery);
         return s_state;
     }

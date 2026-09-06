@@ -1,5 +1,6 @@
 #include "dormhub/voice.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <iterator>
 
@@ -23,8 +24,8 @@ namespace {
 constexpr char kTag[] = "voice";
 const esp_mn_iface_t* s_multinet;
 model_iface_data_t* s_model;
-volatile bool s_listening;
-volatile bool s_task_running;
+std::atomic_bool s_listening{false};
+std::atomic_bool s_task_running{false};
 
 struct Command { int id; const char* grammar; const char* label; };
 constexpr Command kCommands[]{
@@ -37,7 +38,6 @@ constexpr Command kCommands[]{
 };
 
 void recognition_task(void*) {
-    s_task_running = true;
     const int chunk = s_multinet->get_samp_chunksize(s_model);
     auto* stereo = static_cast<int16_t*>(heap_caps_malloc(
         static_cast<size_t>(chunk) * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -114,10 +114,15 @@ esp_err_t initialize() {
 }
 
 esp_err_t start_push_to_talk() {
-    if (s_model == nullptr || s_task_running) return ESP_ERR_INVALID_STATE;
+    if (s_model == nullptr || s_task_running.exchange(true)) return ESP_ERR_INVALID_STATE;
     s_listening = true;
-    return xTaskCreatePinnedToCore(recognition_task, "dormhub_ptt", 10240, nullptr, 6,
-                                   nullptr, 1) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    if (xTaskCreatePinnedToCore(recognition_task, "dormhub_ptt", 10240, nullptr, 6,
+                                nullptr, 1) != pdPASS) {
+        s_listening = false;
+        s_task_running = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }
 
 void stop_push_to_talk() { s_listening = false; }

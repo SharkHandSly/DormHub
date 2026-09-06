@@ -30,6 +30,14 @@ jobs:
       - name: Check patch whitespace
         run: git diff --check HEAD^ HEAD
 
+      - name: Check maintenance scripts
+        run: |
+          bash -n scripts/*.sh
+          shellcheck scripts/*.sh
+
+      - name: Run host-side domain regression tests
+        run: ./scripts/run-host-tests.sh
+
       - name: Build ESP32-S3 firmware from vendored dependencies
         uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
         with:

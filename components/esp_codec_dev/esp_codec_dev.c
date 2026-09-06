@@ -175,24 +175,40 @@ int esp_codec_dev_open(esp_codec_dev_handle_t handle, esp_codec_dev_sample_info_
     }
     const audio_codec_if_t *codec = dev->codec_if;
     const audio_codec_data_if_t *data_if = dev->data_if;
+    bool data_enabled = false;
+    bool codec_enabled = false;
+    bool sw_volume_opened = false;
+    int open_error = ESP_CODEC_DEV_DRV_ERR;
     if (data_if->set_fmt) {
-        data_if->set_fmt(data_if, dev->dev_caps, fs);
+        int ret = data_if->set_fmt(data_if, dev->dev_caps, fs);
+        if (ret != ESP_CODEC_DEV_OK) {
+            open_error = ret;
+            goto open_failed;
+        }
     }
     if (data_if->enable) {
-        data_if->enable(data_if, dev->dev_caps, true);
+        int ret = data_if->enable(data_if, dev->dev_caps, true);
+        if (ret != ESP_CODEC_DEV_OK) {
+            open_error = ret;
+            goto open_failed;
+        }
+        data_enabled = true;
     }
     if (codec) {
         // TODO not set codec fs
         if (codec->set_fs) {
             if (codec->set_fs(codec, fs) != 0) {
-                return ESP_CODEC_DEV_NOT_SUPPORT;
+                open_error = ESP_CODEC_DEV_NOT_SUPPORT;
+                goto open_failed;
             }
         }
         if (codec->enable) {
             if (codec->enable(codec, true) != ESP_CODEC_DEV_OK) {
                 ESP_LOGE(TAG, "Fail to enable codec");
-                return ESP_CODEC_DEV_DRV_ERR;
+                open_error = ESP_CODEC_DEV_DRV_ERR;
+                goto open_failed;
             }
+            codec_enabled = true;
         }
     }
     if (dev->output_opened) {
@@ -203,13 +219,26 @@ int esp_codec_dev_open(esp_codec_dev_handle_t handle, esp_codec_dev_sample_info_
             }
         }
         if (dev->sw_vol) {
-            dev->sw_vol->open(dev->sw_vol, fs, VOL_TRANSITION_TIME);
+            if (dev->sw_vol->open(dev->sw_vol, fs, VOL_TRANSITION_TIME) != ESP_CODEC_DEV_OK) {
+                goto open_failed;
+            }
+            sw_volume_opened = true;
         }
     }
     // update settings to avoid lost after re-enable
     _update_codec_setting(dev);
     ESP_LOGI(TAG, "Open codec device OK");
     return ESP_CODEC_DEV_OK;
+
+open_failed:
+    if (sw_volume_opened && dev->sw_vol && dev->sw_vol->close) {
+        dev->sw_vol->close(dev->sw_vol);
+    }
+    if (codec_enabled && codec && codec->enable) codec->enable(codec, false);
+    if (data_enabled && data_if->enable) data_if->enable(data_if, dev->dev_caps, false);
+    dev->input_opened = false;
+    dev->output_opened = false;
+    return open_error;
 }
 
 int esp_codec_dev_read_reg(esp_codec_dev_handle_t handle, int reg, int *val)
@@ -497,20 +526,29 @@ int esp_codec_dev_close(esp_codec_dev_handle_t handle)
         return ESP_CODEC_DEV_OK;
     }
     const audio_codec_if_t *codec = dev->codec_if;
+    int result = ESP_CODEC_DEV_OK;
     if (dev->disable_when_closed && codec) {
         if (codec->enable) {
-            codec->enable(codec, false);
+            if (codec->enable(codec, false) != ESP_CODEC_DEV_OK) {
+                result = ESP_CODEC_DEV_DRV_ERR;
+            }
         }
     }
     const audio_codec_data_if_t *data_if = dev->data_if;
     if (data_if->enable) {
-        data_if->enable(data_if, dev->dev_caps, false);
+        int disable_result = data_if->enable(data_if, dev->dev_caps, false);
+        if (disable_result != ESP_CODEC_DEV_OK && result == ESP_CODEC_DEV_OK) {
+            result = disable_result;
+        }
     }
     if (dev->sw_vol) {
-        dev->sw_vol->close(dev->sw_vol);
+        int close_result = dev->sw_vol->close(dev->sw_vol);
+        if (close_result != ESP_CODEC_DEV_OK && result == ESP_CODEC_DEV_OK) {
+            result = close_result;
+        }
     }
     dev->output_opened = dev->input_opened = false;
-    return ESP_CODEC_DEV_OK;
+    return result;
 }
 
 void esp_codec_dev_delete(esp_codec_dev_handle_t handle)

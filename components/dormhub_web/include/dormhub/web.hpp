@@ -4,6 +4,7 @@
 
 namespace dormhub::web {
 
+esp_err_t ensure_management_password();
 esp_err_t initialize();
 bool running();
 bool station_connected();

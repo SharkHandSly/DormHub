@@ -21,6 +21,8 @@ enum class EventType : uint8_t {
     kStorageChanged,
     kWebCommand,
     kDailyContentUpdated,
+    kCourseReminder,
+    kTaskReminder,
 };
 
 enum class EventSource : uint8_t {

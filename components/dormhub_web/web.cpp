@@ -1,10 +1,13 @@
 #include "dormhub/web.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <netinet/in.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 
 #include "cJSON.h"
@@ -39,7 +42,9 @@ httpd_handle_t s_server;
 char s_ssid[33]{};
 bool s_running;
 bool s_station_connected;
-volatile bool s_playback_task;
+std::atomic_bool s_playback_task{false};
+uint8_t s_failed_auth_attempts;
+int64_t s_auth_block_until_us;
 
 struct PlaybackRequest { char name[96]; bool mp3; };
 
@@ -62,7 +67,25 @@ void wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
     }
 }
 
+bool request_from_softap(httpd_req_t* request) {
+    sockaddr_in local{};
+    socklen_t length = sizeof(local);
+    const int socket = httpd_req_to_sockfd(request);
+    return socket >= 0 && getsockname(socket, reinterpret_cast<sockaddr*>(&local), &length) == 0 &&
+           local.sin_family == AF_INET && ntohl(local.sin_addr.s_addr) == 0xC0A80401UL;
+}
+
+bool password_equal(const char* supplied, const char* expected) {
+    uint8_t difference = static_cast<uint8_t>(std::strlen(supplied) ^ std::strlen(expected));
+    for (size_t i = 0; i < sizeof(DeviceSettings::web_password); ++i) {
+        difference |= static_cast<uint8_t>(supplied[i] ^ expected[i]);
+        if (supplied[i] == '\0' && expected[i] == '\0') break;
+    }
+    return difference == 0;
+}
+
 bool authorized(httpd_req_t* request) {
+    if (!request_from_softap(request) || esp_timer_get_time() < s_auth_block_until_us) return false;
     size_t length = httpd_req_get_hdr_value_len(request, "X-DormHub-Password");
     if (length == 0 || length >= 64) return false;
     char password[64]{};
@@ -70,8 +93,15 @@ bool authorized(httpd_req_t* request) {
                                     sizeof(password)) != ESP_OK) return false;
     Model& model = Model::instance();
     if (model.lock() != ESP_OK) return false;
-    const bool valid = std::strcmp(password, model.state().settings.web_password) == 0;
+    const bool valid = password_equal(password, model.state().settings.web_password);
     model.unlock();
+    if (valid) {
+        s_failed_auth_attempts = 0;
+        s_auth_block_until_us = 0;
+    } else if (++s_failed_auth_attempts >= 5) {
+        s_failed_auth_attempts = 0;
+        s_auth_block_until_us = esp_timer_get_time() + 30LL * 1000000LL;
+    }
     return valid;
 }
 
@@ -81,6 +111,10 @@ esp_err_t reject_unauthorized(httpd_req_t* request) {
 }
 
 esp_err_t index_handler(httpd_req_t* request) {
+    if (!request_from_softap(request)) {
+        httpd_resp_set_status(request, "403 Forbidden");
+        return httpd_resp_sendstr(request, "管理页面仅允许从设备热点访问");
+    }
     httpd_resp_set_type(request, "text/html; charset=utf-8");
     return httpd_resp_send(request, reinterpret_cast<const char*>(web_index_start),
                            web_index_end - web_index_start);
@@ -195,15 +229,20 @@ esp_err_t action_handler(httpd_req_t* request) {
         const size_t file_length = std::strlen(file->valuestring);
         const bool mp3 = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".mp3") == 0;
         const bool wav = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".wav") == 0;
-        if ((!mp3 && !wav) || s_playback_task || audio::playback_active()) {
+        bool expected_idle = false;
+        if ((!mp3 && !wav) || audio::playback_active() ||
+            !s_playback_task.compare_exchange_strong(expected_idle, true)) {
             cJSON_Delete(root);
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "播放器忙或格式不支持");
         }
         auto* playback = static_cast<PlaybackRequest*>(std::malloc(sizeof(PlaybackRequest)));
-        if (playback == nullptr) { cJSON_Delete(root); return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足"); }
+        if (playback == nullptr) {
+            s_playback_task = false;
+            cJSON_Delete(root);
+            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+        }
         std::memcpy(playback->name, file->valuestring, file_length + 1);
         playback->mp3 = mp3;
-        s_playback_task = true;
         if (xTaskCreate(playback_task, "dormhub_player", 8192, playback, 4, nullptr) != pdPASS) {
             s_playback_task = false;
             std::free(playback);
@@ -266,7 +305,29 @@ esp_err_t start_http() {
 
 }  // namespace
 
+esp_err_t ensure_management_password() {
+    Model& model = Model::instance();
+    if (model.lock() != ESP_OK) return ESP_ERR_TIMEOUT;
+    DeviceSettings settings = model.state().settings;
+    model.unlock();
+    if (std::strcmp(settings.web_password, "dormhub42") != 0 &&
+        std::strlen(settings.web_password) >= 12) return ESP_OK;
+
+    uint8_t mac[6]{};
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), kTag, "MAC read failed");
+    std::snprintf(settings.web_password, sizeof(settings.web_password),
+                  "DH-%02X%02X-%08lX-%08lX", mac[4], mac[5],
+                  static_cast<unsigned long>(esp_random()),
+                  static_cast<unsigned long>(esp_random()));
+    ESP_RETURN_ON_ERROR(model.set_settings(settings), kTag,
+                        "initial management password save failed");
+    ESP_LOGW(kTag, "Generated a unique management password; read it on the device settings page");
+    return ESP_OK;
+}
+
 esp_err_t initialize() {
+    ESP_RETURN_ON_ERROR(ensure_management_password(), kTag,
+                        "management password initialization failed");
     Model& model = Model::instance();
     if (model.lock() != ESP_OK) return ESP_ERR_TIMEOUT;
     const bool enabled = model.state().settings.softap_enabled != 0;
@@ -278,8 +339,9 @@ esp_err_t initialize() {
     strlcpy(station_password, model.state().settings.wifi_password, sizeof(station_password));
     model.unlock();
     if (!enabled) return ESP_OK;
-    if (std::strlen(password) < 8) std::snprintf(password, sizeof(password), "dormhub42");
 
+    uint8_t mac[6]{};
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), kTag, "MAC read failed");
     esp_err_t result = esp_netif_init();
     if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) return result;
     result = esp_event_loop_create_default();
@@ -289,17 +351,16 @@ esp_err_t initialize() {
         return ESP_ERR_NO_MEM;
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&init), kTag, "Wi-Fi init failed");
-    uint8_t mac[6]{};
-    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), kTag, "MAC read failed");
     std::snprintf(s_ssid, sizeof(s_ssid), "DormHub-%02X%02X", mac[4], mac[5]);
     wifi_config_t config{};
     strlcpy(reinterpret_cast<char*>(config.ap.ssid), s_ssid, sizeof(config.ap.ssid));
     strlcpy(reinterpret_cast<char*>(config.ap.password), password, sizeof(config.ap.password));
     config.ap.ssid_len = std::strlen(s_ssid);
     config.ap.channel = 1;
-    config.ap.max_connection = 4;
-    config.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    config.ap.pmf_cfg.required = false;
+    config.ap.max_connection = 2;
+    config.ap.authmode = WIFI_AUTH_WPA2_WPA3_PSK;
+    config.ap.pmf_cfg.capable = true;
+    config.ap.pmf_cfg.required = true;
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(station_ssid[0] == '\0' ? WIFI_MODE_AP : WIFI_MODE_APSTA),
                         kTag, "Wi-Fi mode failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &config), kTag, "SoftAP config failed");
