@@ -2,11 +2,20 @@
 
 DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面助手。固件使用 ESP-IDF 5.5.1、C++17 和 LVGL 9.4，覆盖课表、统一任务、闹钟、专注、环境趋势、宿舍工具、每日金句与高中古诗文、双语英语好句、资料阅读、本地音频、按键语音、本地 Web 管理、BLE、双分区 OTA、备份与故障恢复。
 
+## 快速上手
+
+1. 通过 USB 连接 Waveshare ESP32-S3-RLCD-4.2，按下文步骤刷写完整固件（含语音模型）。
+2. 启动后在设备“设置”页查看热点名称和管理密码，连接热点并访问 `http://192.168.4.1`。
+3. 在 Web 管理页执行手机校时，设置学期起止日期，并按需导入课表、任务或闹钟。
+4. 可选：将 UTF-8 TXT/Markdown 放到 SD 卡的 `assets/books`，将 WAV/MP3 放到 `assets/audio`。
+
+当前项目版本为 **0.5.0**。最近的代码修复已记录在 [更新日志](CHANGELOG.md)；构建结果和固件下载见 [GitHub Actions](https://github.com/Chineseshuaji/DormHub/actions/workflows/firmware-ci.yml)，正式版本见 [Releases](https://github.com/Chineseshuaji/DormHub/releases)。以对应提交的构建结果为准，板级验证范围见 [状态记录](docs/STATUS.md)。
+
 ## 设备操作
 
 设备界面固定为九页：首页、课表、任务、专注、环境、工具、每日、阅读、设置。
 
-- 单击 KEY：切换页面；响铃时贪睡。
+- 单击 KEY：切换页面；闹钟响铃时贪睡，课程或任务提醒时关闭提醒。
 - 双击 KEY：执行当前页主操作；课表页从 PDF 风格的周一至周六全表进入逐门详情并循环浏览，也可完成任务、启停专注、创建快速闹钟或阅读翻页。
 - 长按 KEY：返回首页；响铃时关闭闹钟。
 - 按住 KEY 约 0.8 秒：开始离线按键语音，松开后识别。设备不会持续监听，也不会保存原始录音。
@@ -57,9 +66,32 @@ source /path/to/esp-idf-v5.5.1/export.sh
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-烧录命令会同时写入 bootloader、分区表、OTA 初始数据、主固件和 `srmodels.bin`。USB 直接烧录与 SD OTA 都保留回滚能力。
+烧录命令会同时写入 bootloader、分区表、OTA 初始数据、主固件和 `srmodels.bin`。USB 完整烧录会重写 OTA 初始数据，不等同于保留旧应用的在线升级；SD OTA 使用非活动应用分区，并在健康启动后确认新镜像。
 
 制作 SD 升级包时运行 `./scripts/sign-sd-update.sh build/dormhub.bin`，输入设备“设置”页中的管理密码，然后把生成的 `update.bin` 和 `update.hmac` 一起放到 SD 卡根目录。签名与设备密码绑定，不同设备使用不同密码时需要分别生成。
+
+### 下载固件包并通过 USB 刷写
+
+在成功的 Actions 运行页面下载 `RLCD-<提交 SHA>` artifact 并解压，包内包含 OTA 单文件、完整烧录压缩包、SHA-256 校验文件和大小报告。先在解压目录执行 `sha256sum -c RLCD-*-sha256.txt`，再解开 `RLCD-*-full-flash.tar.gz`，进入生成的完整烧录目录。
+
+加载 ESP-IDF 5.5.1 环境后，在包含 `flash_args` 的目录执行：
+
+```bash
+python -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 460800 write_flash @flash_args
+```
+
+将串口路径替换为本机开发板端口。此命令按包内地址写入启动程序、分区表、OTA 初始数据、应用和语音模型，无需执行整片擦除。烧录后查看 115200 波特率启动日志，确认出现 `DormHub ready`，并检查是否存在崩溃、看门狗或外设初始化错误。串口日志验证不替代屏幕、按键和音频的实际操作测试。
+
+### 本地检查
+
+```bash
+./scripts/run-host-tests.sh
+bash -n scripts/*.sh
+shellcheck scripts/*.sh
+git diff --check
+```
+
+主机回归测试覆盖学期边界、下周一计算和任务提醒去重；完整固件编译仍需 ESP-IDF 环境。
 
 ## 持续集成与发布
 
