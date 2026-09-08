@@ -30,7 +30,13 @@
   `components/dormhub_ui/fonts/dormhub_zh_16.c` and
   `components/dormhub_ui/fonts/dormhub_zh_24.c`
 - DormHub change: the 10 px and 16 px faces contain the complete CJK ranges used for
-  dynamic/imported content, and the 24 px face is a compact static-heading subset.
+  dynamic/imported content, and the 24 px face includes common Chinese titles with same-size fallback for rare CJK.
+
+## DejaVu Sans symbols
+
+- Local paths: `components/dormhub_ui/fonts/dormhub_zh_*.c`.
+- License and copyright: [LICENSE-DejaVu.txt](components/dormhub_ui/fonts/LICENSE-DejaVu.txt).
+- DormHub change: rasterized Latin supplements, punctuation and symbols at 10, 16 and 24 px.
 
 ## Espressif audio and offline speech components
 

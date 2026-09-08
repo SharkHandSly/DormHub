@@ -38,6 +38,9 @@ jobs:
       - name: Run host-side domain regression tests
         run: ./scripts/run-host-tests.sh
 
+      - name: Render and validate UI fonts
+        run: ./scripts/run-font-tests.sh
+
       - name: Build ESP32-S3 firmware from vendored dependencies
         uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
         with:

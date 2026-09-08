@@ -37,6 +37,10 @@ lv_obj_t* s_timetable_table;
 bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
     constexpr uint32_t required_glyphs[]{
         '0', ':', '/', '%', 'C', 'B', '|', '-', '+',
+        0x00b0, 0x00b7, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d,
+        0x2026, 0x2103, 0x2192, 0x2713,  // ° · — ‘ ’ “ ” … ℃ → ✓
+        0x3400,  // Rare imported CJK must retain the requested size
+        0x9f98,  // 龘
         0x4e00,  // 一
         0x4e0b,  // 下
         0x4eca,  // 今
@@ -59,11 +63,17 @@ bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
     bool complete = true;
     for (const uint32_t codepoint : required_glyphs) {
         lv_font_glyph_dsc_t glyph{};
-        if (!lv_font_get_glyph_dsc(font, &glyph, codepoint, 0)) {
+        if (!lv_font_get_glyph_dsc(font, &glyph, codepoint, 0) || glyph.is_placeholder) {
             ESP_LOGE(kTag, "%s missing glyph U+%04lX", name,
                      static_cast<unsigned long>(codepoint));
             complete = false;
         }
+    }
+    lv_font_glyph_dsc_t cjk{};
+    if (!lv_font_get_glyph_dsc(font, &cjk, 0x3400, 0) ||
+        cjk.adv_w != (font == &dormhub_zh_24 ? 24 : font == &dormhub_zh_16 ? 16 : 10)) {
+        ESP_LOGE(kTag, "%s CJK em size mismatch", name);
+        complete = false;
     }
     return complete;
 }
@@ -93,10 +103,10 @@ void make_line(lv_obj_t* parent, int x, int y, int width, int height) {
 
 void create_timetable_page(lv_obj_t* screen) {
     constexpr int kTitleHeight = 18;
-    constexpr int kTimeWidth = 58;
+    constexpr int kTimeWidth = 57;
     constexpr int kPeriodWidth = 42;
-    constexpr int kDayWidth = 42;
-    constexpr int kSaturdayTimeWidth = 47;
+    constexpr int kDayWidth = 40;
+    constexpr int kSaturdayTimeWidth = 60;
     constexpr int kTableWidth =
         kTimeWidth + kPeriodWidth + kTimetableDays * kDayWidth + kSaturdayTimeWidth;
 
@@ -125,6 +135,8 @@ void create_timetable_page(lv_obj_t* screen) {
     lv_obj_set_style_text_font(s_timetable_table, &dormhub_zh_10, LV_PART_ITEMS);
     lv_obj_set_style_text_align(s_timetable_table, LV_TEXT_ALIGN_CENTER, LV_PART_ITEMS);
     lv_obj_set_style_pad_all(s_timetable_table, 1, LV_PART_ITEMS);
+    lv_obj_set_style_pad_left(s_timetable_table, 0, LV_PART_ITEMS);
+    lv_obj_set_style_pad_right(s_timetable_table, 0, LV_PART_ITEMS);
     lv_obj_set_style_border_color(s_timetable_table, kBlack, LV_PART_ITEMS);
     lv_obj_set_style_border_width(s_timetable_table, 1, LV_PART_ITEMS);
     lv_obj_set_style_radius(s_timetable_table, 0, LV_PART_ITEMS);
@@ -233,10 +245,10 @@ void create_page() {
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_RIGHT, 0);
     make_line(screen, 14, 43, 372, 2);
     s_page = make_label(screen, 14, 57, &dormhub_zh_16);
-    // Page titles can contain API or user-provided Chinese text. The 16 px
-    // face contains the complete CJK range; the compact 24 px face does not.
-    s_title = make_label(screen, 14, 83, &dormhub_zh_16);
+    s_title = make_label(screen, 14, 83, &dormhub_zh_24);
     lv_obj_set_width(s_title, 372);
+    lv_obj_set_height(s_title, 34);
+    lv_label_set_long_mode(s_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     // Primary content is user-editable/imported. Use the complete CJK face so
     // arbitrary Chinese course, task and document names never render as boxes.
     s_primary = make_label(screen, 14, 125, &dormhub_zh_16);
@@ -257,8 +269,10 @@ void create_page() {
     lv_obj_set_size(s_alarm_overlay, 344, 160);
     lv_obj_set_style_border_color(s_alarm_overlay, kBlack, 0);
     lv_obj_set_style_border_width(s_alarm_overlay, 5, 0);
-    s_alert_title = make_label(s_alarm_overlay, 24, 29, &dormhub_zh_16);
+    s_alert_title = make_label(s_alarm_overlay, 24, 29, &dormhub_zh_24);
     lv_obj_set_width(s_alert_title, 296);
+    lv_obj_set_height(s_alert_title, 34);
+    lv_label_set_long_mode(s_alert_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(s_alert_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_alert_title, "闹钟提醒");
     s_alert_help = make_label(s_alarm_overlay, 24, 83, &dormhub_zh_16);

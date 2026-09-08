@@ -22,6 +22,8 @@ DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面�
 
 首页按“响铃 → 正在专注 → 两小时内课程 → 考试 → 待办 → 环境”显示当前最重要信息。完整 CJK 字库用于用户导入的课程、任务和文档名称，避免中文显示为方框。
 
+标题和提醒标题使用 24 px，正文使用 16 px，完整课表单元格使用 10 px。字库包含常用中文标点、破折号、省略号、温度和箭头等符号；生僻中文标题保持 24 px 字号，不再回退成小字。
+
 ## 数据与功能
 
 - 课表：内置高一12班周一至周六完整课程及作息（周日无课），设备端以与原 PDF 相同的横向网格展示双侧作息、六天课程、大课间、午休、午读、晚餐和夜自习；双击可进入逐门详情，并支持学期起止、教学周、单双周、教室、教师、课前提醒、停课、调课和补课。
@@ -86,6 +88,7 @@ python -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 460800 write_flash @
 
 ```bash
 ./scripts/run-host-tests.sh
+./scripts/run-font-tests.sh
 bash -n scripts/*.sh
 shellcheck scripts/*.sh
 git diff --check

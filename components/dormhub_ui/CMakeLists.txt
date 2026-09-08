@@ -3,6 +3,7 @@ idf_component_register(
          "fonts/dormhub_zh_10.c"
          "fonts/dormhub_zh_16.c"
          "fonts/dormhub_zh_24.c"
+         "fonts/title_fallback.c"
     INCLUDE_DIRS "include"
     REQUIRES lvgl ui_port
 )

@@ -7,18 +7,40 @@ if [[ ! -f "$font_source" ]]; then
     exit 1
 fi
 
-ui_symbols='首页课表任务专注环境工具每日阅读设置闹钟正在提醒请起床处理稍后关闭正在休息保持节奏完成当前阶段下一节考试倒计时还有天今日待办剩余项宿舍当前没有紧急事项分钟课程暂无离线就绪双击浏览全部作业日程切换状态准备开始中已暂停科目温湿度与舒适度传感器暂不可用露点每记录支持小时趋势宿舍工具事项已快速创建本地资料未找到文档位置字节放入卡翻页设备音量静音有声免打扰开启关闭管理麦克风使用时钟异常电量有无正常第周月教室单击切页操作长按返回语音卡地点过热过冷过湿过干建议通风未知一二三四五六数学计算机系统英语物理项目实践复习课堂笔记明日实验工作提交高数老师自主学习金句古诗文高中篇目缓存联网自动更新翻译精选其集劝学师说逍遥游赤壁赋氓离骚蜀道难登高琵琶行锦瑟短歌归园田居梦天姥吟留别将进酒念奴娇永遇乐京口北固亭怀古虞美人蜀相陈情表兰序（）·'
+latin_source="${2:-/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf}"
+if [[ ! -f "$latin_source" ]]; then
+    echo "Latin/symbol source font not found: $latin_source" >&2
+    exit 1
+fi
+
+# GB2312 covers common Chinese titles. Rare imported characters use the 24 px
+# adapter over the complete 16 px face, keeping both OTA slots within 4 MiB.
+title_symbols=$(python3 - <<'PYCHAR'
+from pathlib import Path
+chars = set()
+for high in range(0xB0, 0xF8):
+    for low in range(0xA1, 0xFF):
+        try:
+            chars.update(bytes([high, low]).decode("gb2312"))
+        except UnicodeDecodeError:
+            pass
+for path in Path("components").glob("dormhub_*/*.cpp"):
+    chars.update(c for c in path.read_text() if '\u3000' <= c <= '\uffef')
+print(''.join(sorted(chars)))
+PYCHAR
+)
 for size in 10 16 24; do
-    charset=(--symbols "$ui_symbols")
+    charset=(--range "0x20-0x7E,0x3000-0x303F,0x3400-0x4DBF,0x4E00-0x9FFF,0xFF00-0xFFEF")
     fallback=(--lv-fallback "lv_font_montserrat_${size}")
-    if [[ "$size" == 10 || "$size" == 16 ]]; then
-        # Both table cells and normal content can render imported names, so
-        # include the complete CJK ranges instead of a fragile fixed subset.
-        charset=(--range "0x20-0x7E,0x3000-0x303F,0x3400-0x4DBF,0x4E00-0x9FFF,0xFF00-0xFFEF")
+    if [[ "$size" == 24 ]]; then
+        charset=(--symbols "$title_symbols" --range "0x20-0x7E,0x3000-0x303F,0xFF00-0xFFEF")
+        fallback=(--lv-fallback dormhub_zh_24_fallback)
     fi
-    npx --yes lv_font_conv \
+    npx --yes lv_font_conv@1.5.3 \
         --size "$size" --bpp 1 --format lvgl --no-kerning \
         --font "$font_source" "${charset[@]}" \
+        --font "$latin_source" --range "0xA0-0x17F,0x2000-0x2027,0x2030-0x205E" \
+        --symbols '℃℉←↑→↓↔↕±×÷≠≤≥∞√✓✔✕✖★☆●○■□△▲▼▽' \
         "${fallback[@]}" \
         --lv-include lvgl.h --lv-font-name "dormhub_zh_${size}" \
         --output "components/dormhub_ui/fonts/dormhub_zh_${size}.c"
