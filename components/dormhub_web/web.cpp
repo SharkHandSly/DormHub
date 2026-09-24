@@ -41,7 +41,7 @@ constexpr size_t kMaxPlaybackName = 96;
 httpd_handle_t s_server;
 char s_ssid[33]{};
 bool s_running;
-bool s_station_connected;
+std::atomic_bool s_station_connected{false};
 std::atomic_bool s_playback_task{false};
 uint8_t s_failed_auth_attempts;
 int64_t s_auth_block_until_us;

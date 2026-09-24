@@ -11,6 +11,8 @@ if [[ "$(idf.py --version)" != "ESP-IDF v5.5.1" ]]; then
     exit 1
 fi
 
+./scripts/run-daily-tests.sh
+
 idf.py fullclean
 
 # All production dependencies and speech models are vendored. Disabling the manager makes an

@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "time_sync.hpp"
 
 #include "dormhub/board.hpp"
 #include "dormhub/ble.hpp"
@@ -313,21 +314,15 @@ private:
     }
 
     void tick(uint32_t elapsed) {
+        if (dormhub::time_sync::tick(dormhub::web::station_connected())) {
+            state_.time_valid = true;
+            dirty_ = true;
+        }
         time_t now = 0;
         time(&now);
         localtime_r(&now, &state_.local_time);
-        std::tm rtc{};
-        bool rtc_valid = false;
-        if (state_.local_time.tm_sec == 0) {
-            if (dormhub::board::read_rtc(rtc, rtc_valid) == ESP_OK && rtc_valid) {
-                sync_system_clock(rtc);
-                state_.local_time = rtc;
-                state_.time_valid = true;
-                now = tm_to_epoch(rtc);
-            } else {
-                state_.time_valid = false;
-            }
-        }
+        // RTC seeds boot time; SNTP/phone corrections remain authoritative
+        // while running, even if writing the external RTC temporarily fails.
         auto& model = dormhub::Model::instance();
         if (dormhub::scheduler::tick(now, state_.local_time)) {
             state_.alarm_ringing = true;
