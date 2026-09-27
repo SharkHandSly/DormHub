@@ -214,7 +214,9 @@ public:
     esp_err_t set_settings(const DeviceSettings& settings);
     esp_err_t set_reader_progress(const char* path, uint32_t byte_offset);
 
-    static bool validate(const PersistentState& state);
+    // schema_version is a parameter so a stored image from the previous schema
+    // can be validated before it is migrated.
+    static bool validate(const PersistentState& state, uint16_t schema_version);
 
 private:
     Model() = default;
