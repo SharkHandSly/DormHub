@@ -67,12 +67,38 @@ void wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
     }
 }
 
+// 192.168.4.1, the address esp_netif_create_default_wifi_ap() assigns.
+constexpr uint32_t kSoftApAddress = 0xC0A80401UL;
+
+// With CONFIG_LWIP_IPV6 enabled (the ESP-IDF default) esp_http_server listens
+// on a PF_INET6 socket, so a request from an IPv4 client reaches us as the
+// v4-mapped ::ffff:192.168.4.1 and an AF_INET-only comparison rejects it.
+// That turned every management request into "403/401" and made the page
+// unreachable; both families have to be accepted here.
+bool address_is_softap(const sockaddr* address) {
+    if (address->sa_family == AF_INET) {
+        const auto* v4 = reinterpret_cast<const sockaddr_in*>(address);
+        return ntohl(v4->sin_addr.s_addr) == kSoftApAddress;
+    }
+    if (address->sa_family == AF_INET6) {
+        const auto* v6 = reinterpret_cast<const sockaddr_in6*>(address);
+        if (!IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr)) return false;
+        const uint8_t* octets = v6->sin6_addr.s6_addr + 12;
+        return octets[0] == 192 && octets[1] == 168 && octets[2] == 4 &&
+               octets[3] == 1;
+    }
+    return false;
+}
+
 bool request_from_softap(httpd_req_t* request) {
-    sockaddr_in local{};
+    sockaddr_storage local{};
     socklen_t length = sizeof(local);
-    const int socket = httpd_req_to_sockfd(request);
-    return socket >= 0 && getsockname(socket, reinterpret_cast<sockaddr*>(&local), &length) == 0 &&
-           local.sin_family == AF_INET && ntohl(local.sin_addr.s_addr) == 0xC0A80401UL;
+    const int descriptor = httpd_req_to_sockfd(request);
+    if (descriptor < 0 ||
+        getsockname(descriptor, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
+        return false;
+    }
+    return address_is_softap(reinterpret_cast<const sockaddr*>(&local));
 }
 
 bool password_equal(const char* supplied, const char* expected) {
