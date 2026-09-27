@@ -14,6 +14,7 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -23,6 +24,7 @@
 
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
+#include "dormhub/shtc3.hpp"
 
 namespace dormhub::board {
 namespace {
@@ -33,10 +35,14 @@ constexpr gpio_num_t kI2cScl = GPIO_NUM_14;
 constexpr gpio_num_t kKey = GPIO_NUM_18;
 constexpr uint8_t kRtcAddress = 0x51;
 constexpr uint8_t kShtc3Address = 0x70;
+constexpr int kI2cTimeoutMs = 1000;
 
 i2c_master_bus_handle_t s_i2c_bus;
 i2c_master_dev_handle_t s_rtc;
 i2c_master_dev_handle_t s_shtc3;
+// Tracks the last sample result so a sustained fault is logged once instead
+// of repeating the same warning every ten seconds.
+bool s_shtc3_healthy;
 adc_oneshot_unit_handle_t s_adc;
 adc_cali_handle_t s_adc_calibration;
 bool s_adc_calibrated;
@@ -58,17 +64,37 @@ uint8_t binary_to_bcd(int value) {
     return static_cast<uint8_t>(((value / 10) << 4) | (value % 10));
 }
 
-uint8_t crc8(const uint8_t* data, size_t length) {
-    uint8_t crc = 0xFF;
-    for (size_t i = 0; i < length; ++i) {
-        crc ^= data[i];
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc & 0x80U) != 0U ? static_cast<uint8_t>((crc << 1U) ^ 0x31U)
-                                      : static_cast<uint8_t>(crc << 1U);
+// Adapter between the pure SHTC3 protocol core and the ESP-IDF I2C master.
+// Timing lives in the protocol core, not here: the sensor refuses every I2C
+// header while it converts, so the wait has to be the datasheet's, not
+// whatever the bus driver happens to return.
+class Shtc3Transport final : public shtc3::Transport {
+public:
+    bool write(const uint8_t* data, size_t length) override {
+        return i2c_master_transmit(s_shtc3, data, length, kI2cTimeoutMs) == ESP_OK;
+    }
+
+    bool read(uint8_t* data, size_t length) override {
+        return i2c_master_receive(s_shtc3, data, length, kI2cTimeoutMs) == ESP_OK;
+    }
+
+    bool write_read(const uint8_t* command, size_t command_length, uint8_t* data,
+                    size_t length) override {
+        return i2c_master_transmit_receive(s_shtc3, command, command_length, data,
+                                           length, kI2cTimeoutMs) == ESP_OK;
+    }
+
+    void delay_us(uint32_t microseconds) override {
+        // The 240 us power-up and soft-reset times must not be rounded down to
+        // zero by the FreeRTOS tick, so short waits spin and only the long
+        // conversion wait yields the CPU.
+        if (microseconds >= 5000) {
+            vTaskDelay(pdMS_TO_TICKS((microseconds + 999) / 1000));
+        } else {
+            esp_rom_delay_us(microseconds);
         }
     }
-    return crc;
-}
+};
 
 esp_err_t add_i2c_device(uint8_t address, i2c_master_dev_handle_t* device) {
     const i2c_device_config_t config{
@@ -169,6 +195,27 @@ esp_err_t initialize_i2c() {
                         "RTC device registration failed");
     ESP_RETURN_ON_ERROR(add_i2c_device(kShtc3Address, &s_shtc3), kTag,
                         "SHTC3 device registration failed");
+    return ESP_OK;
+}
+
+// A warm reboot (reflash, OTA, task watchdog) can interrupt the MCU in the
+// middle of a conversion.  The SHTC3 then refuses every command until that
+// conversion ends, so the first sample after such a reset used to fail with
+// an I2C NACK and leave the environment page at zero.  Wake the sensor,
+// soft-reset it into a defined state and verify its ID before sampling.
+esp_err_t initialize_shtc3() {
+    if (s_shtc3 == nullptr) return ESP_ERR_INVALID_STATE;
+    Shtc3Transport transport;
+    uint16_t id = 0;
+    shtc3::Stage stage = shtc3::Stage::kNone;
+    const shtc3::Status status = shtc3::reset(transport, &id, &stage);
+    if (status != shtc3::Status::kOk) {
+        ESP_LOGW(kTag, "SHTC3 unavailable (%s at %s); environment stays empty",
+                 shtc3::status_text(status), shtc3::stage_text(stage));
+        return ESP_ERR_NOT_FOUND;
+    }
+    s_shtc3_healthy = true;
+    ESP_LOGI(kTag, "SHTC3 online id=0x%04X", static_cast<unsigned>(id));
     return ESP_OK;
 }
 
@@ -276,7 +323,12 @@ esp_err_t initialize() {
     s_sd_mutex = xSemaphoreCreateMutexStatic(&s_sd_mutex_storage);
     if (s_sd_mutex == nullptr) return ESP_ERR_NO_MEM;
     esp_err_t result = initialize_i2c();
-    if (result != ESP_OK) ESP_LOGW(kTag, "I2C subsystem degraded");
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "I2C subsystem degraded");
+    } else {
+        // Failure is already reported; sampling keeps retrying the sensor.
+        (void)initialize_shtc3();
+    }
     result = initialize_adc();
     if (result != ESP_OK) ESP_LOGW(kTag, "battery subsystem degraded");
     result = initialize_button();
@@ -290,7 +342,7 @@ esp_err_t read_rtc(std::tm& value, bool& clock_valid) {
     const uint8_t start = 0x04;
     uint8_t data[7]{};
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_rtc, &start, 1, data,
-                                                    sizeof(data), 1000),
+                                                    sizeof(data), kI2cTimeoutMs),
                         kTag, "RTC read failed");
     clock_valid = (data[0] & 0x80U) == 0U && valid_bcd(data[0] & 0x7fU, 59) &&
                   valid_bcd(data[1] & 0x7fU, 59) && valid_bcd(data[2] & 0x3fU, 23) &&
@@ -337,38 +389,36 @@ esp_err_t set_rtc(const std::tm& value) {
         binary_to_bcd(value.tm_wday), binary_to_bcd(value.tm_mon + 1),
         binary_to_bcd(value.tm_year - 100),
     };
-    return i2c_master_transmit(s_rtc, data, sizeof(data), 1000);
+    return i2c_master_transmit(s_rtc, data, sizeof(data), kI2cTimeoutMs);
 }
 
 esp_err_t read_environment(EnvironmentReading& value) {
     value = {};
     if (s_shtc3 == nullptr) return ESP_ERR_INVALID_STATE;
-    const uint8_t wake[2]{0x35, 0x17};
-    const uint8_t measure[2]{0x78, 0x66};
-    esp_err_t result = i2c_master_transmit(s_shtc3, wake, sizeof(wake), 1000);
-    if (result != ESP_OK) return result;
-    vTaskDelay(pdMS_TO_TICKS(1));
-    result = i2c_master_transmit(s_shtc3, measure, sizeof(measure), 1000);
-    if (result != ESP_OK) {
-        const uint8_t sleep[2]{0xB0, 0x98};
-        (void)i2c_master_transmit(s_shtc3, sleep, sizeof(sleep), 1000);
-        return result;
+    Shtc3Transport transport;
+    shtc3::Reading reading{};
+    shtc3::Stage stage = shtc3::Stage::kNone;
+    const shtc3::Status status = shtc3::measure(transport, reading, &stage);
+    if (status != shtc3::Status::kOk) {
+        // Samples run every ten seconds; report the first failure after a good
+        // one instead of repeating the same warning.
+        if (s_shtc3_healthy) {
+            ESP_LOGW(kTag, "SHTC3 sample failed (%s at %s)",
+                     shtc3::status_text(status), shtc3::stage_text(stage));
+        }
+        s_shtc3_healthy = false;
+        switch (status) {
+            case shtc3::Status::kCrcMismatch:
+                return ESP_ERR_INVALID_CRC;
+            case shtc3::Status::kInvalidId:
+                return ESP_ERR_NOT_FOUND;
+            default:
+                return ESP_ERR_INVALID_RESPONSE;
+        }
     }
-    vTaskDelay(pdMS_TO_TICKS(15));
-    uint8_t data[6]{};
-    result = i2c_master_receive(s_shtc3, data, sizeof(data), 1000);
-    const uint8_t sleep[2]{0xB0, 0x98};
-    (void)i2c_master_transmit(s_shtc3, sleep, sizeof(sleep), 1000);
-    if (result != ESP_OK) return result;
-    if (crc8(data, 2) != data[2] || crc8(data + 3, 2) != data[5]) {
-        return ESP_ERR_INVALID_CRC;
-    }
-    const uint16_t raw_temperature = static_cast<uint16_t>((data[0] << 8U) | data[1]);
-    const uint16_t raw_humidity = static_cast<uint16_t>((data[3] << 8U) | data[4]);
-    value.temperature_centi_c = -4500 +
-        static_cast<int32_t>((17500LL * raw_temperature) / 65535LL);
-    value.humidity_centi_percent = static_cast<uint32_t>(
-        (10000ULL * raw_humidity) / 65535ULL);
+    s_shtc3_healthy = true;
+    value.temperature_centi_c = reading.temperature_centi_c;
+    value.humidity_centi_percent = reading.humidity_centi_percent;
     value.valid = true;
     return ESP_OK;
 }

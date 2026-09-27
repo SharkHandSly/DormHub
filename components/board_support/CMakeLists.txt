@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "board.cpp"
+    SRCS "board.cpp" "shtc3.cpp"
     INCLUDE_DIRS "include"
     REQUIRES dormhub_core driver esp_adc esp_driver_i2c esp_timer fatfs sdmmc
 )
