@@ -25,11 +25,18 @@ constexpr char kNamespace[] = "dormhub";
 constexpr char kStateKey[] = "state_v3";
 constexpr char kSchema2StateKey[] = "state_v2";
 constexpr char kLegacyStateKey[] = "state_v1";
-constexpr char kStateFile[] = "/flash/config/state-v3.bin";
-constexpr char kStateTemporaryFile[] = "/flash/config/state-v3.bin.tmp";
-constexpr char kStateBackupFile[] = "/flash/config/state-v3.bin.bak";
+constexpr char kStateFile[] = "/flash/config/state-v4.bin";
+constexpr char kStateTemporaryFile[] = "/flash/config/state-v4.bin.tmp";
+constexpr char kStateBackupFile[] = "/flash/config/state-v4.bin.bak";
+// Schema 3 kept the same record layout and only differed in the timetable and
+// the schema stamp, so a schema 3 image can be read straight into the current
+// structure and migrated without a shadow struct.
+constexpr uint16_t kPreviousSchema = 3;
+constexpr char kPreviousStateFile[] = "/flash/config/state-v3.bin";
+constexpr char kPreviousStateTemporaryFile[] = "/flash/config/state-v3.bin.tmp";
+constexpr char kPreviousStateBackupFile[] = "/flash/config/state-v3.bin.bak";
 constexpr uint32_t kMagic = 0x44485542;  // DHUB
-constexpr uint16_t kSchema = 3;
+constexpr uint16_t kSchema = 4;
 constexpr int64_t kDaySeconds = 24 * 60 * 60;
 constexpr uint8_t kMetadataVersion = 1;
 
@@ -186,36 +193,82 @@ bool has_terminator(const char* value, size_t size) {
     return std::memchr(value, '\0', size) != nullptr;
 }
 
-bool correct_pdf_timetable(PersistentState& state) {
-    if (state.course_count != 86) return false;
-    struct Correction {
-        uint8_t weekday;
-        const char* previous;
-        const char* corrected;
+void add_timetable_course(PersistentState& state, uint8_t weekday, const char* name,
+                          uint16_t start, uint16_t end,
+                          WeekParity parity = WeekParity::kEvery) {
+    if (state.course_count >= kMaxCourses) return;
+    Course& course = state.courses[state.course_count++];
+    course = {};
+    copy_text(course.name, sizeof(course.name), name);
+    // No room data in the source sheet; the Web UI can fill it per course.
+    course.weekday = weekday;
+    course.start_minute = start;
+    course.end_minute = end;
+    course.week_mask = 0x0003FFFF;
+    course.remind_minutes = 10;
+    course.parity = parity;
+    course.enabled = 1;
+}
+
+// Grade 1 Class 12 timetable and bell schedule. The device renders the period
+// times and the subjects in the same grid, so both live here and every schema
+// that changes the timetable replaces the courses as one unit.
+void install_timetable(PersistentState& state) {
+    state.course_count = 0;
+    state.course_exception_count = 0;
+    constexpr uint16_t period_times[][2]{
+        {440, 480},    //  1  07:20-08:00
+        {490, 530},    //  2  08:10-08:50
+        {540, 585},    //  3  09:00-09:45
+        {585, 620},    //  4  09:45-10:20 (back-to-back, this sheet has no break here)
+        {620, 665},    //  5  10:20-11:05
+        {675, 720},    //  6  11:15-12:00
+        {880, 925},    //  7  14:40-15:25
+        {940, 985},    //  8  15:40-16:25
+        {995, 1040},   //  9  16:35-17:20
+        {1040, 1065},  // 10  17:20-17:45
+        {1065, 1110},  // 11  17:45-18:30
     };
-    constexpr Correction corrections[]{
-        {1, "无声自习", "班会"},
-        {2, "班会", "活动课"},
-        {4, "活动课", "大扫除"},
-        {5, "大扫除", "校本课"},
+    constexpr const char* weekday_subjects[5][11]{
+        {"语文", "语文", "英语", "数学", "政治", "无声自习", "地理", "历史", "物理", "班会", "政治自习"},
+        {"英语", "英语", "数学", "数学", "生物", "体育", "化学", "物理", "语文", "语文", "历史自习"},
+        {"语文", "语文", "物理", "化学", "数学", "历史", "英语", "生物", "政治", "无声自习", "英语自习"},
+        {"英语", "英语", "语文", "地理", "物理", "化学", "音乐", "生物", "社团课", "数学", "生物自习"},
+        {"数学", "数学", "化学", "无声自习", "体育", "政治", "语文", "历史", "英语", "英语", "数学自习"},
     };
-    bool changed = false;
-    for (Course& course : state.courses) {
-        if (course.start_minute != 1010) continue;
-        for (const Correction& correction : corrections) {
-            if (course.weekday == correction.weekday &&
-                std::strcmp(course.name, correction.previous) == 0) {
-                copy_text(course.name, sizeof(course.name), correction.corrected);
-                changed = true;
-                break;
+    // Thursday period 7 alternates with the teaching week.
+    constexpr uint8_t kAlternatingDay = 4;
+    constexpr uint8_t kAlternatingSlot = 6;
+    for (uint8_t day = 0; day < 5; ++day) {
+        for (size_t slot = 0; slot < std::size(period_times); ++slot) {
+            const uint16_t start = period_times[slot][0];
+            const uint16_t end = period_times[slot][1];
+            if (day == kAlternatingDay && slot == kAlternatingSlot) {
+                add_timetable_course(state, day + 1, "音乐", start, end, WeekParity::kOdd);
+                add_timetable_course(state, day + 1, "美术", start, end, WeekParity::kEven);
+                continue;
             }
+            add_timetable_course(state, day + 1, weekday_subjects[day][slot], start, end);
         }
+        add_timetable_course(state, day + 1, "用餐", 1110, 1165);
+        add_timetable_course(state, day + 1, "晚自习", 1165, 1350);
     }
-    return changed;
+    // Saturday shares the weekday bell schedule but stops after period 10.
+    constexpr const char* saturday_subjects[]{
+        "数学", "历史", "英语", "地理", "物理", "化学", "语文", "生物", "政治", "化学",
+    };
+    for (size_t slot = 0; slot < std::size(saturday_subjects); ++slot) {
+        add_timetable_course(state, 6, saturday_subjects[slot], period_times[slot][0],
+                             period_times[slot][1]);
+    }
 }
 
 bool normalize_metadata(PersistentState& state) {
     bool changed = false;
+    // Earlier seeds wrote the class name into every course's room field, which
+    // the UI then rendered as "教室 高一12班". Clear that exact value so a room
+    // only shows once one is actually set for the course.
+    constexpr char kLegacySeededClass[] = "高一12班";
     const bool legacy = state.reserved[0] != kMetadataVersion;
     bool used_ids[kMaxCourses + 1]{};
     uint8_t next_id = 1;
@@ -227,6 +280,10 @@ bool normalize_metadata(PersistentState& state) {
             changed = true;
         }
         used_ids[course.id] = true;
+        if (std::strcmp(course.room, kLegacySeededClass) == 0) {
+            course.room[0] = '\0';
+            changed = true;
+        }
         if (course.metadata_version != kMetadataVersion || course.reserved != 0) changed = true;
         course.metadata_version = kMetadataVersion;
         course.reserved = 0;
@@ -343,54 +400,7 @@ void Model::load_defaults() {
     state_.semester.end_epoch = 1798992000;    // 2027-01-04 local time
     state_.semester.total_weeks = 18;
 
-    state_.course_count = 0;
-    auto add_course = [this](uint8_t weekday, const char* name, uint16_t start,
-                             uint16_t end) {
-        if (state_.course_count >= kMaxCourses) return;
-        Course& course = state_.courses[state_.course_count++];
-        course = {};
-        copy_text(course.name, sizeof(course.name), name);
-        copy_text(course.room, sizeof(course.room), "高一12班");
-        course.weekday = weekday;
-        course.start_minute = start;
-        course.end_minute = end;
-        course.week_mask = 0x0003FFFF;
-        course.remind_minutes = 10;
-        course.parity = WeekParity::kEvery;
-        course.enabled = 1;
-    };
-    constexpr uint16_t weekday_times[][2]{
-        {410, 450}, {450, 490}, {500, 540}, {550, 590}, {630, 670}, {680, 720},
-        {870, 910}, {920, 960}, {970, 1010}, {1010, 1060}, {1060, 1100}, {1110, 1150},
-    };
-    constexpr const char* weekday_subjects[5][12]{
-        {"英语", "数学", "历史", "物理", "外语", "化学", "语文", "生物", "无声自习", "班会", "语文", "化学"},
-        {"语文", "数学", "地理", "政治", "语文", "外语", "心/涯", "物理", "无声自习", "活动课", "地理", "生物"},
-        {"英语", "语文", "历史", "化学", "外语", "数学", "美术", "音乐", "无声自习", "活动课", "历史", "政治"},
-        {"语文", "物理", "数学", "语文", "地理", "外语", "政治", "化学", "体育", "大扫除", "物理", "英语"},
-        {"英语", "数学", "语文", "物理", "生物", "外语", "体育", "体育", "校本课", "校本课", "数学", "数学"},
-    };
-    for (uint8_t day = 0; day < 5; ++day) {
-        for (size_t slot = 0; slot < std::size(weekday_times); ++slot) {
-            add_course(day + 1, weekday_subjects[day][slot], weekday_times[slot][0],
-                       weekday_times[slot][1]);
-        }
-        add_course(day + 1, "食堂用餐", 1150, 1190);
-        add_course(day + 1, "夜自习一", 1190, 1280);
-        add_course(day + 1, "夜自习二", 1290, 1350);
-    }
-    constexpr uint16_t saturday_times[][2]{
-        {410, 450}, {450, 490}, {500, 540}, {550, 590}, {610, 650}, {660, 700},
-        {870, 910}, {920, 960}, {970, 1040}, {1060, 1100}, {1110, 1150},
-    };
-    constexpr const char* saturday_subjects[]{
-        "语文", "物理", "生物", "语文", "政治", "英语", "数学", "地理",
-        "无声自习", "化学", "历史",
-    };
-    for (size_t slot = 0; slot < std::size(saturday_times); ++slot) {
-        add_course(6, saturday_subjects[slot], saturday_times[slot][0],
-                   saturday_times[slot][1]);
-    }
+    install_timetable(state_);
 
     state_.task_count = 4;
     constexpr const char* task_titles[]{"复习今日课堂笔记", "准备明日课程", "提交高数作业", "计算机系统考试"};
@@ -435,8 +445,8 @@ void Model::load_defaults() {
     state_.crc32 = calculate_crc(state_);
 }
 
-bool Model::validate(const PersistentState& state) {
-    if (state.magic != kMagic || state.schema_version != kSchema ||
+bool Model::validate(const PersistentState& state, uint16_t schema_version) {
+    if (state.magic != kMagic || state.schema_version != schema_version ||
         state.size != sizeof(state) || state.course_count > kMaxCourses ||
         state.course_exception_count > kMaxCourseExceptions ||
         state.task_count > kMaxTasks || state.alarm_count > kMaxAlarms ||
@@ -518,7 +528,7 @@ esp_err_t Model::initialize() {
     if (!loaded) return ESP_ERR_NO_MEM;
     const char* recovered_path = nullptr;
     for (const char* path : {kStateFile, kStateTemporaryFile, kStateBackupFile}) {
-        if (read_state_file(path, loaded.get()) && validate(*loaded)) {
+        if (read_state_file(path, loaded.get()) && validate(*loaded, kSchema)) {
             recovered_path = path;
             break;
         }
@@ -527,12 +537,8 @@ esp_err_t Model::initialize() {
         state_ = *loaded;
         const bool metadata_changed = normalize_metadata(state_);
         const bool focus_changed = pause_restored_focus(state_.focus);
-        const bool timetable_changed = correct_pdf_timetable(state_);
-        if (timetable_changed) {
-            ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
-        }
         if (std::strcmp(recovered_path, kStateFile) != 0 || metadata_changed ||
-            timetable_changed || focus_changed) {
+            focus_changed) {
             // Install the in-memory validated copy through the same atomic path.
             // This avoids deleting the only good temporary/backup copy before a
             // replacement is durable.
@@ -549,19 +555,41 @@ esp_err_t Model::initialize() {
         return ESP_OK;
     }
 
-    if (load_blob(kStateKey, loaded.get(), sizeof(*loaded)) && validate(*loaded)) {
-        state_ = *loaded;
+    // Schema 3 kept the same record layout and differed only in the timetable,
+    // so the previous image is read straight into the current structure and
+    // just the courses are replaced. Without this path, bumping the schema
+    // would fail validation and reset every task, alarm, focus statistic and
+    // setting the device already held.
+    auto previous = std::unique_ptr<PersistentState>(new (std::nothrow) PersistentState{});
+    if (!previous) return ESP_ERR_NO_MEM;
+    bool previous_valid = false;
+    for (const char* path : {kPreviousStateFile, kPreviousStateTemporaryFile,
+                             kPreviousStateBackupFile}) {
+        if (read_state_file(path, previous.get()) &&
+            validate(*previous, kPreviousSchema)) {
+            previous_valid = true;
+            break;
+        }
+    }
+    if (!previous_valid) {
+        previous_valid = load_blob(kStateKey, previous.get(), sizeof(*previous)) &&
+                        validate(*previous, kPreviousSchema);
+    }
+    if (previous_valid) {
+        state_ = *previous;
+        install_timetable(state_);
         (void)normalize_metadata(state_);
         (void)pause_restored_focus(state_.focus);
-        if (correct_pdf_timetable(state_)) {
-            ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
-        }
         const esp_err_t migration_result = save();
         if (migration_result != ESP_OK) return migration_result;
+        (void)unlink(kPreviousStateFile);
+        (void)unlink(kPreviousStateTemporaryFile);
+        (void)unlink(kPreviousStateBackupFile);
         erase_legacy_nvs_states();
-        ESP_LOGI(kTag, "Persistent state migrated from NVS: courses=%u tasks=%u alarms=%u tools=%u",
-                 state_.course_count, state_.task_count, state_.alarm_count,
-                 state_.dorm_item_count);
+        ESP_LOGI(kTag,
+                 "Migrated schema 3 to 4: installed the current timetable; "
+                 "preserved tasks, alarms, focus and settings (courses=%u tasks=%u)",
+                 state_.course_count, state_.task_count);
         return ESP_OK;
     }
 
@@ -596,7 +624,7 @@ esp_err_t Model::initialize() {
         state_.settings = schema2->settings;
         state_.reader = schema2->reader;
         ESP_LOGI(kTag,
-                 "Migrated schema 2 to 3: installed Grade 1 Class 12 timetable; "
+                 "Migrated schema 2 to 4: installed the current timetable; "
                  "preserved tasks, alarms, focus and settings");
     } else if (legacy_valid) {
         state_.semester.start_epoch = legacy->semester_start_epoch;
@@ -630,7 +658,7 @@ esp_err_t Model::initialize() {
         state_.focus.today_focus_seconds = legacy->focus.today_focus_seconds;
         state_.focus.completed_cycles = legacy->focus.completed_cycles;
         state_.focus.status = legacy->focus.status;
-        ESP_LOGI(kTag, "Migrated persistent data from schema 1 to schema 3");
+        ESP_LOGI(kTag, "Migrated persistent data from schema 1 to schema 4");
     } else {
         ESP_LOGI(kTag, "Installed complete DormHub starter data");
     }
@@ -662,7 +690,8 @@ esp_err_t Model::save() {
     const esp_err_t result = write_state_blob(state_);
     if (result != ESP_OK) {
         HeapState committed = allocate_state();
-        if (committed && read_state_file(kStateFile, committed.get()) && validate(*committed)) {
+        if (committed && read_state_file(kStateFile, committed.get()) &&
+            validate(*committed, kSchema)) {
             state_ = *committed;
             active_alarm_ = -1;
         }
@@ -692,7 +721,7 @@ esp_err_t Model::replace(const PersistentState& replacement) {
     candidate->schema_version = kSchema;
     candidate->size = sizeof(*candidate);
     candidate->crc32 = calculate_crc(*candidate);
-    if (!validate(*candidate)) {
+    if (!validate(*candidate, kSchema)) {
         unlock();
         return ESP_ERR_INVALID_ARG;
     }

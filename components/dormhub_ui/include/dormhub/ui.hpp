@@ -7,7 +7,7 @@
 
 namespace dormhub::ui {
 
-constexpr uint8_t kTimetableSubjectRows = 12;
+constexpr uint8_t kTimetableSubjectRows = 11;
 constexpr uint8_t kTimetableDays = 6;
 
 enum class Page : uint8_t {
