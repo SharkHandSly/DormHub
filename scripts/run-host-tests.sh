@@ -2,9 +2,18 @@
 set -euo pipefail
 
 test_binary=$(mktemp "${TMPDIR:-/tmp}/rlcd-domain-tests.XXXXXX")
-trap 'rm -f "$test_binary"' EXIT
+test_storage=$(mktemp -d "${TMPDIR:-/tmp}/rlcd-runtime-tests.XXXXXX")
+trap 'rm -f "$test_binary"; rm -rf "$test_storage"' EXIT
 
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
     -Icomponents/dormhub_domain/include tests/domain_logic_test.cpp \
     -o "$test_binary"
 "$test_binary"
+
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
+    -Itests/runtime/stubs -Icomponents/dormhub_domain/include \
+    -Icomponents/dormhub_daily/include \
+    tests/runtime/focus_test.cpp tests/runtime/storage_io.cpp \
+    components/dormhub_domain/model.cpp \
+    -Wl,--wrap=fopen,--wrap=unlink,--wrap=rename -o "$test_binary"
+RLCD_TEST_STORAGE="$test_storage" "$test_binary"

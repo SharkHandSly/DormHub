@@ -1,5 +1,6 @@
 #include "dormhub/model.hpp"
 #include "dormhub/domain_logic.hpp"
+#include "dormhub/focus_recovery.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -525,12 +526,13 @@ esp_err_t Model::initialize() {
     if (recovered_path != nullptr) {
         state_ = *loaded;
         const bool metadata_changed = normalize_metadata(state_);
+        const bool focus_changed = pause_restored_focus(state_.focus);
         const bool timetable_changed = correct_pdf_timetable(state_);
         if (timetable_changed) {
             ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
         }
         if (std::strcmp(recovered_path, kStateFile) != 0 || metadata_changed ||
-            timetable_changed) {
+            timetable_changed || focus_changed) {
             // Install the in-memory validated copy through the same atomic path.
             // This avoids deleting the only good temporary/backup copy before a
             // replacement is durable.
@@ -550,6 +552,7 @@ esp_err_t Model::initialize() {
     if (load_blob(kStateKey, loaded.get(), sizeof(*loaded)) && validate(*loaded)) {
         state_ = *loaded;
         (void)normalize_metadata(state_);
+        (void)pause_restored_focus(state_.focus);
         if (correct_pdf_timetable(state_)) {
             ESP_LOGI(kTag, "Corrected merged-column PDF timetable row in memory");
         }
@@ -632,6 +635,7 @@ esp_err_t Model::initialize() {
         ESP_LOGI(kTag, "Installed complete DormHub starter data");
     }
     (void)normalize_metadata(state_);
+    (void)pause_restored_focus(state_.focus);
     const esp_err_t result = save();
     if (result == ESP_OK) erase_legacy_nvs_states();
     return result;
