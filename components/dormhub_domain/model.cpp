@@ -686,7 +686,23 @@ esp_err_t Model::save() {
     state_.magic = kMagic;
     state_.schema_version = kSchema;
     state_.size = sizeof(state_);
+    // Normalize on every write. The function is idempotent, and funneling it
+    // through here means a new write path cannot forget it: previously only 4
+    // of the 20 mutators called it, so records could reach flash carrying
+    // unassigned ids or stale metadata flags.
+    (void)normalize_metadata(state_);
     state_.crc32 = calculate_crc(state_);
+    // Every write funnels through here, but not every caller normalizes or
+    // range-checks what it stores: the web alarm form, for one, passes the
+    // snooze and weekday values straight through. Refusing to persist an
+    // invalid record is the only place that closes all of those paths at once.
+    // Without it the bad record reaches flash, the next boot rejects the whole
+    // state file and falls back to defaults, losing every task, alarm and
+    // focus statistic the device held.
+    if (!validate(state_, kSchema)) {
+        ESP_LOGE(kTag, "refusing to persist invalid state; keeping the previous image");
+        return ESP_ERR_INVALID_ARG;
+    }
     const esp_err_t result = write_state_blob(state_);
     if (result != ESP_OK) {
         HeapState committed = allocate_state();
@@ -887,9 +903,20 @@ esp_err_t Model::toggle_next_task() {
     return save();
 }
 
+// Shared admission check for alarm records. validate() enforces the same
+// bounds on the stored image; checking here as well turns a would-be silent
+// save failure into an explicit rejection the caller can report.
+bool alarm_fields_valid(const AlarmItem& alarm) {
+    return has_terminator(alarm.title, sizeof(alarm.title)) &&
+           alarm.minute_of_day < 1440 && alarm.snooze_minutes <= 60 &&
+           alarm.weekday_mask <= 0x7f &&
+           static_cast<uint8_t>(alarm.type) <= static_cast<uint8_t>(AlarmType::kExam);
+}
+
 esp_err_t Model::add_alarm(const AlarmItem& alarm) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
+    if (!alarm_fields_valid(alarm)) return ESP_ERR_INVALID_ARG;
     if (state_.alarm_count >= kMaxAlarms) return ESP_ERR_NO_MEM;
     state_.alarms[state_.alarm_count++] = alarm;
     return save();
@@ -898,6 +925,7 @@ esp_err_t Model::add_alarm(const AlarmItem& alarm) {
 esp_err_t Model::update_alarm(size_t index, const AlarmItem& alarm) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
+    if (!alarm_fields_valid(alarm)) return ESP_ERR_INVALID_ARG;
     if (index >= state_.alarm_count) return ESP_ERR_NOT_FOUND;
     state_.alarms[index] = alarm;
     return save();

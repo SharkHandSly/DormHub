@@ -2,6 +2,18 @@
 
 本文件记录已合入仓库的变更。项目当前版本为 0.5.0；下列日期条目不代表新增发布标签。
 
+## 2026-09-27 — 代码审计与持久化缺陷修复
+
+- **修复：非法记录可写入 flash，并导致状态文件永久无法恢复。** `normalize_metadata()` 不处理闹钟，而 `add_alarm` / `update_alarm` / `create_or_cancel_quick_alarm` 都直接 `save()`；`save()` 写盘前只计算 magic/schema/size/crc32，**不做校验**。管理页闹钟表单把 `snooze` 和 `weekdays` 原样传入，因此填入超范围值即可让非法记录成功落盘；下次开机 `validate()` 拒绝整个状态文件，回退到 `.bak` 或 `.tmp` 再失败就调用 `load_defaults()`，**清空设备上全部任务、闹钟与专注统计**。
+  - `save()` 在 `write_state_blob()` 之前调用 `validate()`，非法即拒绝写入。所有写路径都经过 `save()`，因此这一处即封堵全部绕过 `Model::replace` 的入口。
+  - `add_alarm` / `update_alarm` 增加 `alarm_fields_valid()` 前置检查，把静默写盘失败变成调用方可见的 `ESP_ERR_INVALID_ARG`。
+  - `storage::parse_state` 对 `/api/import` 的闹钟字段做同范围检查，使导入失败报出具体原因而非笼统的 invalid-argument。
+- **修复：`write_json_file` 的 `sd_locked` 是死参数。** 两个分支调用完全相同，原设计意图（SD 路径由调用方持锁）已丢失。删除该参数并把锁契约写进注释。
+- **修复：`normalize_metadata` 调用点不一致。** 20 个写操作中仅 4 个调用它，其余会写入未分配 id 或携带陈旧元数据标记的记录。该函数是幂等的，因此改由 `save()` 统一调用，使契约不再依赖各调用点自觉。
+- 补齐 `tests/runtime/stubs/esp_log.h` 缺失的 `ESP_LOGE/ESP_LOGD/ESP_LOGV`（此前仓库代码无法使用 `ESP_LOGE`）。
+- 主机回归测试新增非法闹钟用例：`snooze_minutes=61`、`weekday_mask=0x80`、`minute_of_day=1440` 均须被拒绝且不改变记录数，合法记录仍可写入，随后重启验证任务数、闹钟数与专注配置完好。该用例经反向验证——移除修复后立即断言失败。
+
+
 ## 2026-09-27 — 修复 Web 管理页面无法访问
 
 - 修复管理页面从任何客户端都打不开的问题。`request_from_softap()` 只用 `AF_INET` 比较 `getsockname()` 的结果，而 ESP-IDF 默认开启 `CONFIG_LWIP_IPV6`，`esp_http_server` 因此监听 `PF_INET6` socket（`esp_http_server/src/httpd_main.c:357`）；IPv4 客户端访问 `192.168.4.1` 时拿到的是 v4-mapped 的 `::ffff:192.168.4.1`，`sin_family` 为 `AF_INET6`，判断恒为假。

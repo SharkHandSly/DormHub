@@ -346,6 +346,15 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             alarm.type = static_cast<AlarmType>(read_integer(item, "type", 0));
             alarm.enabled = read_bool(item, "enabled", 1);
             alarm.gradual_volume = read_bool(item, "gradual", 1);
+            // Reject out-of-range records here rather than letting them reach
+            // the model's validate(): the import body is caller-supplied, and
+            // Model::replace would only report a generic invalid-argument.
+            if (alarm.minute_of_day >= 1440 || alarm.snooze_minutes > 60 ||
+                alarm.weekday_mask > 0x7f ||
+                static_cast<uint8_t>(alarm.type) >
+                    static_cast<uint8_t>(AlarmType::kExam)) {
+                return ESP_ERR_INVALID_ARG;
+            }
         }
     }
 
@@ -412,13 +421,15 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
     return ESP_OK;
 }
 
-esp_err_t write_json_file(const char* path, const cJSON* value, bool sd_locked) {
+// Callers must already hold whatever lock the destination needs: the SD paths
+// are reached under an SdGuard, and the /flash paths need none. The function
+// therefore takes no lock itself.
+esp_err_t write_json_file(const char* path, const cJSON* value) {
     char* text = cJSON_PrintUnformatted(value);
     if (text == nullptr) return ESP_ERR_NO_MEM;
-    esp_err_t result = ESP_OK;
-    if (std::strlen(text) > kMaxJsonBytes) result = ESP_ERR_INVALID_SIZE;
-    else if (sd_locked) result = write_atomic_unlocked(path, text, std::strlen(text));
-    else result = write_atomic_unlocked(path, text, std::strlen(text));
+    const esp_err_t result = std::strlen(text) > kMaxJsonBytes
+                                 ? ESP_ERR_INVALID_SIZE
+                                 : write_atomic_unlocked(path, text, std::strlen(text));
     cJSON_free(text);
     return result;
 }
@@ -521,12 +532,12 @@ esp_err_t sync_model_files() {
     model.unlock();
     if (root == nullptr) return ESP_ERR_NO_MEM;
     esp_err_t result = ESP_OK;
-    if (s_flash_ready) result = write_json_file("/flash/config/device.json", root, false);
+    if (s_flash_ready) result = write_json_file("/flash/config/device.json", root);
     if (board::sd_mounted()) {
         SdGuard guard;
         if (!guard.locked()) result = ESP_ERR_TIMEOUT;
         else {
-            if (write_json_file("/sdcard/config/dormhub.json", root, true) != ESP_OK)
+            if (write_json_file("/sdcard/config/dormhub.json", root) != ESP_OK)
                 result = ESP_FAIL;
             const struct { const char* key; const char* path; } files[]{
                 {"courses", "/sdcard/data/timetable.json"},
@@ -540,7 +551,7 @@ esp_err_t sync_model_files() {
                 const cJSON* source = member(root, file.key);
                 if (source == nullptr) continue;
                 cJSON* copy = cJSON_Duplicate(source, true);
-                if (copy == nullptr || write_json_file(file.path, copy, true) != ESP_OK) result = ESP_FAIL;
+                if (copy == nullptr || write_json_file(file.path, copy) != ESP_OK) result = ESP_FAIL;
                 cJSON_Delete(copy);
             }
         }

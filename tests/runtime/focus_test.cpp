@@ -108,6 +108,47 @@ int main() {
         assert(unlink("/flash/config/state-v3.bin") != 0);
     }
 
+    // An out-of-range record must never reach flash. The web alarm form passes
+    // snooze and weekday values straight through, and a bad record used to be
+    // written successfully; the next boot then rejected the whole state file
+    // and fell back to defaults, losing every task, alarm and focus statistic.
+    {
+        const uint8_t tasks_before = model.state().task_count;
+        const uint8_t alarms_before = model.state().alarm_count;
+        const auto focus_before = model.state().focus;
+
+        AlarmItem alarm{};
+        std::snprintf(alarm.title, sizeof(alarm.title), "bad snooze");
+        alarm.minute_of_day = 600;
+        alarm.snooze_minutes = 61;  // validate() allows at most 60
+        alarm.enabled = 1;
+        assert(model.add_alarm(alarm) == ESP_ERR_INVALID_ARG);
+        assert(model.state().alarm_count == alarms_before);
+
+        alarm.snooze_minutes = 5;
+        alarm.weekday_mask = 0x80;  // validate() allows at most 0x7f
+        assert(model.add_alarm(alarm) == ESP_ERR_INVALID_ARG);
+        assert(model.state().alarm_count == alarms_before);
+
+        alarm.weekday_mask = 0x1f;
+        alarm.minute_of_day = 1440;  // validate() requires < 1440
+        assert(model.add_alarm(alarm) == ESP_ERR_INVALID_ARG);
+        assert(model.state().alarm_count == alarms_before);
+
+        // A valid record still lands normally.
+        alarm.minute_of_day = 600;
+        assert(model.add_alarm(alarm) == ESP_OK);
+        assert(model.state().alarm_count == alarms_before + 1);
+        assert(model.remove_alarm(model.state().alarm_count - 1) == ESP_OK);
+
+        // The device still boots from the surviving image with its data intact.
+        assert(model.initialize() == ESP_OK);
+        assert(model.state().task_count == tasks_before);
+        assert(model.state().alarm_count == alarms_before);
+        assert(model.state().focus.work_minutes == focus_before.work_minutes);
+        assert(std::strcmp(model.state().focus.subject, focus_before.subject) == 0);
+    }
+
     daily::QuoteQueue queue{};
     daily::Quote quote{};
     assert(!queue.take(quote));

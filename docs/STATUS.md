@@ -83,6 +83,32 @@
 - **未完成：**因无法进行实板烧录，修复未刷入设备。设备当前运行的仍是不含该修复的固件（应用大小 4,073,264 字节），因此 Web 管理页面依旧不可用，校园 Wi-Fi 与 NTP 对时仍未配置。
 - 该缺陷与本轮 SHTC3、课表、schema 迁移等改动无关：仓库从未提交过 `sdkconfig`，`sdkconfig.defaults` 历史上也从未出现 IPv6 相关配置。
 
+## 2026-09-27 代码审计
+
+对 9,211 行自研代码做了完整审计，覆盖持久化、网络、OTA、BLE、音频、显示与调度。以下为结论与修复状态。
+
+### 已修复
+
+- 非法闹钟记录可写入 flash 并导致状态不可恢复（详见 [更新日志](../CHANGELOG.md)）。这是本轮唯一能造成用户数据永久丢失的缺陷：触发门槛极低（管理页闹钟表单填入超范围值），后果是设备回退出厂数据。
+- `write_json_file` 死参数、`normalize_metadata` 调用点不一致、测试 stub 缺少 `ESP_LOGE`。
+- 验证：三套主机回归测试通过（新增非法闹钟用例，并已反向验证其有效性）；ESP-IDF v5.5.1 构建通过，自研代码零告警，应用大小 4,073,600 字节。**未刷入设备。**
+
+### 审计中推翻的自身误判
+
+审计初期曾报告两处"严重缺陷"，经查证均不成立，记录在此以免重复排查：
+
+- `web.cpp` 的 `X-DormHub-Password` 长度检查 `>= 64`：曾判断 IDF 会写入 `length+1` 字节导致越界。查 `esp_http_server/src/httpd_parse.c` 确认其使用 `strlcpy(val, val_ptr, val_size)`，最多写 `val_size-1` 字节加终止符，**不会越界**。仅边界写法不够贴切。
+- `receive_body` 的 `content_len <= 0`：`content_len` 为无符号，该判断等价于 `== 0`；chunked 编码下该值为 0，仍被挡下，**无绕过路径**。
+
+### 检查后未发现问题的区域
+
+BLE 认证（`encrypted && authenticated` + MITM + SC + 16 字节密钥 + 每boot随机 6 位配对码）、OTA 签名（HMAC-SHA256 + 常量时间比较 + 版本单调检查防回滚）、路径遍历拦截（`read_page`/`play_wav`/`play_mp3`/`audio_play` 均拦截 `..` 与前导 `/`）、事件总线（静态分配、`static_assert` 可平凡拷贝、深度 24）、SD 互斥（`SdGuard` RAII 正确）、字符串安全（自研代码无 `strcpy/sprintf/strcat`）。
+
+### 已知取舍
+
+- `display_bsp.cpp` 在 DMA 完成路径上使用 `ESP_ERROR_CHECK`，超时会 panic。这是继承自上游 Waveshare 驱动的设计取舍，屏幕 DMA 超时属不可恢复故障。
+- `esp_http_server` 的默认 `max_open_sockets` 未调整，管理页并发连接数受限——对本设备的使用场景（单用户配置）足够。
+
 ## 使用边界
 
 - 设备以离线优先方式工作；联网、Web 或 SD 不可用时不阻止核心日程、任务、闹钟和专注功能启动。
