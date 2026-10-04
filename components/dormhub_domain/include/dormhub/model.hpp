@@ -96,6 +96,64 @@ struct AlarmItem {
     uint8_t fired_latch;
 };
 
+// Bounds for an AlarmItem, in one place so the stored-image check, the mutator
+// guard and the importer cannot drift apart. They were previously written out
+// three times, which is how an out-of-range alarm once reached flash.
+namespace alarm_limits {
+constexpr uint16_t kMaxMinuteOfDay = 1439;   // 0 == 00:00, 1439 == 23:59
+constexpr uint16_t kMaxSnoozeMinutes = 60;
+constexpr uint8_t kMaxWeekdayMask = 0x7f;    // bits 0-6 are Sunday..Saturday
+constexpr uint8_t kMaxType = static_cast<uint8_t>(AlarmType::kExam);
+}  // namespace alarm_limits
+
+inline bool alarm_in_range(const AlarmItem& alarm) {
+    return alarm.minute_of_day <= alarm_limits::kMaxMinuteOfDay &&
+           alarm.snooze_minutes <= alarm_limits::kMaxSnoozeMinutes &&
+           alarm.weekday_mask <= alarm_limits::kMaxWeekdayMask &&
+           static_cast<uint8_t>(alarm.type) <= alarm_limits::kMaxType;
+}
+
+// Same purpose as alarm_limits: one definition per bound, shared by the
+// stored-image check and the mutators, instead of duplicated at each site.
+constexpr uint16_t kMinutesPerDay = 1440;
+constexpr uint8_t kMaxWeekday = 6;  // 0 == Sunday, 6 == Saturday
+
+inline bool course_in_range(const Course& course) {
+    return course.weekday <= kMaxWeekday &&
+           course.start_minute < kMinutesPerDay &&
+           course.end_minute <= kMinutesPerDay &&
+           course.end_minute > course.start_minute &&
+           static_cast<uint8_t>(course.parity) <= static_cast<uint8_t>(WeekParity::kEven);
+}
+
+// A cancellation carries no times, so its bounds are checked separately.
+inline bool course_exception_in_range(const CourseException& exception) {
+    if (exception.weekday > kMaxWeekday ||
+        static_cast<uint8_t>(exception.type) >
+            static_cast<uint8_t>(CourseExceptionType::kMakeup)) {
+        return false;
+    }
+    if (exception.type == CourseExceptionType::kCancelled) return true;
+    return exception.start_minute < kMinutesPerDay &&
+           exception.end_minute <= kMinutesPerDay &&
+           exception.end_minute > exception.start_minute;
+}
+
+inline bool task_in_range(const TaskItem& task) {
+    return task.priority <= 3 &&
+           static_cast<uint8_t>(task.type) <= static_cast<uint8_t>(TaskType::kEvent) &&
+           static_cast<uint8_t>(task.status) <= static_cast<uint8_t>(TaskStatus::kCancelled) &&
+           static_cast<uint8_t>(task.repeat) <= static_cast<uint8_t>(RepeatRule::kMonthly);
+}
+
+constexpr uint16_t kMaxFocusWorkMinutes = 180;
+constexpr uint16_t kMaxFocusBreakMinutes = 60;
+
+inline bool focus_duration_in_range(uint16_t work_minutes, uint16_t break_minutes) {
+    return work_minutes > 0 && work_minutes <= kMaxFocusWorkMinutes &&
+           break_minutes > 0 && break_minutes <= kMaxFocusBreakMinutes;
+}
+
 struct FocusDay {
     int32_t day_key;
     uint32_t focus_seconds;

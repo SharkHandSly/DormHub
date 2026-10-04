@@ -2,6 +2,15 @@
 
 本文件记录已合入仓库的变更。项目当前版本为 0.5.0；下列日期条目不代表新增发布标签。
 
+## 2026-09-27 — 月度重复日期漂移修复与约束收敛
+
+- **修复：月末任务的月度重复会逐次向后漂移。** `advance_repeat` 的 `kMonthly` 分支只做 `++tm_mon` 再 `mktime`，当目标月份没有该日时 `mktime` 会把「2月31日」归一化成「3月3日」。实测 9 个用例中 7 个溢出：1月31日→3月3日、3月31日→5月1日、5月31日→7月1日、1月29日（非闰年）→3月1日。漂移量随月份变化，重复几次就完全脱离原日期。此前未被发现是因为只有「下个月没有这一天」时才触发（12月31日→1月31日恰好正确）。
+  - 新增 `logic::add_months_clamped()`：先把日 clamp 到目标月长度，再移动月份，`mktime` 不再见到不存在的日期。
+  - 闰年、大小月、跨年、负数月份步进均已覆盖。
+- **约束收敛到单一事实来源。** 同一组边界此前写在三处（`validate()`、`alarm_fields_valid()`、`storage::parse_state()`），改规则必然漏改一处——这正是上一轮非法闹钟能写入 flash 的结构性原因。现在统一为 `model.hpp` 中的 `alarm_in_range()` / `course_in_range()` / `course_exception_in_range()` / `task_in_range()` / `focus_duration_in_range()`，四处调用点共用。
+- 主机测试新增：月度重复的 15 条 `static_assert`（含闰年与跨年）、CPU 边界值测试覆盖全部 range 函数的合法/非法两侧。日期用例经反向验证——移除 clamp 后 6 条断言编译期失败。
+
+
 ## 2026-09-27 — 代码审计与持久化缺陷修复
 
 - **修复：非法记录可写入 flash，并导致状态文件永久无法恢复。** `normalize_metadata()` 不处理闹钟，而 `add_alarm` / `update_alarm` / `create_or_cancel_quick_alarm` 都直接 `save()`；`save()` 写盘前只计算 magic/schema/size/crc32，**不做校验**。管理页闹钟表单把 `snooze` 和 `weekdays` 原样传入，因此填入超范围值即可让非法记录成功落盘；下次开机 `validate()` 拒绝整个状态文件，回退到 `.bak` 或 `.tmp` 再失败就调用 `load_defaults()`，**清空设备上全部任务、闹钟与专注统计**。

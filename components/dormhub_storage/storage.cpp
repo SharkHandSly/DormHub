@@ -349,12 +349,9 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             // Reject out-of-range records here rather than letting them reach
             // the model's validate(): the import body is caller-supplied, and
             // Model::replace would only report a generic invalid-argument.
-            if (alarm.minute_of_day >= 1440 || alarm.snooze_minutes > 60 ||
-                alarm.weekday_mask > 0x7f ||
-                static_cast<uint8_t>(alarm.type) >
-                    static_cast<uint8_t>(AlarmType::kExam)) {
-                return ESP_ERR_INVALID_ARG;
-            }
+            // Bounds live in model.hpp so they cannot drift from the other
+            // two enforcement points.
+            if (!alarm_in_range(alarm)) return ESP_ERR_INVALID_ARG;
         }
     }
 

@@ -355,7 +355,14 @@ int64_t advance_repeat(int64_t epoch, RepeatRule repeat) {
             std::tm local{};
             time_t value = static_cast<time_t>(epoch);
             localtime_r(&value, &local);
-            ++local.tm_mon;
+            // Clamp before shifting. Handing mktime() a day that the target
+            // month does not have makes it normalise forward, so a task due on
+            // the 31st would drift a few days every month it repeated.
+            const logic::CivilDate shifted = logic::add_months_clamped(
+                {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday}, 1);
+            local.tm_year = shifted.year - 1900;
+            local.tm_mon = shifted.month - 1;
+            local.tm_mday = shifted.day;
             return mktime(&local);
         }
         case RepeatRule::kNone:
@@ -458,20 +465,15 @@ bool Model::validate(const PersistentState& state, uint16_t schema_version) {
     for (uint8_t i = 0; i < state.course_exception_count; ++i) {
         const CourseException& exception = state.course_exceptions[i];
         if (!has_terminator(exception.course_name, sizeof(exception.course_name)) ||
-            !has_terminator(exception.room, sizeof(exception.room)) || exception.weekday > 6 ||
-            static_cast<uint8_t>(exception.type) > 2 ||
-            (exception.type != CourseExceptionType::kCancelled &&
-             (exception.start_minute >= 1440 || exception.end_minute > 1440 ||
-              exception.end_minute <= exception.start_minute))) return false;
+            !has_terminator(exception.room, sizeof(exception.room)) ||
+            !course_exception_in_range(exception)) return false;
     }
     for (uint8_t i = 0; i < state.course_count; ++i) {
         const Course& course = state.courses[i];
         if (!has_terminator(course.name, sizeof(course.name)) ||
             !has_terminator(course.room, sizeof(course.room)) ||
             !has_terminator(course.teacher, sizeof(course.teacher)) ||
-            course.weekday > 6 || course.start_minute >= 1440 ||
-            course.end_minute > 1440 || course.end_minute <= course.start_minute ||
-            static_cast<uint8_t>(course.parity) > static_cast<uint8_t>(WeekParity::kEven)) {
+            !course_in_range(course)) {
             return false;
         }
     }
@@ -480,22 +482,18 @@ bool Model::validate(const PersistentState& state, uint16_t schema_version) {
         if (!has_terminator(task.title, sizeof(task.title)) ||
             !has_terminator(task.description, sizeof(task.description)) ||
             !has_terminator(task.course, sizeof(task.course)) ||
-            task.priority > 3 || static_cast<uint8_t>(task.type) > 3 ||
-            static_cast<uint8_t>(task.status) > 2 || static_cast<uint8_t>(task.repeat) > 4) {
+            !task_in_range(task)) {
             return false;
         }
     }
     for (uint8_t i = 0; i < state.alarm_count; ++i) {
         const AlarmItem& alarm = state.alarms[i];
-        if (!has_terminator(alarm.title, sizeof(alarm.title)) ||
-            alarm.minute_of_day >= 1440 || alarm.snooze_minutes > 60 ||
-            alarm.weekday_mask > 0x7f || static_cast<uint8_t>(alarm.type) > 2) {
+        if (!has_terminator(alarm.title, sizeof(alarm.title)) || !alarm_in_range(alarm)) {
             return false;
         }
     }
     if (!has_terminator(state.focus.subject, sizeof(state.focus.subject)) ||
-        state.focus.work_minutes == 0 || state.focus.work_minutes > 180 ||
-        state.focus.break_minutes == 0 || state.focus.break_minutes > 60 ||
+        !focus_duration_in_range(state.focus.work_minutes, state.focus.break_minutes) ||
         static_cast<uint8_t>(state.focus.status) > 3 ||
         (state.reserved[0] == kMetadataVersion &&
          state.focus.paused_phase != FocusStatus::kRunning &&
@@ -903,14 +901,10 @@ esp_err_t Model::toggle_next_task() {
     return save();
 }
 
-// Shared admission check for alarm records. validate() enforces the same
-// bounds on the stored image; checking here as well turns a would-be silent
-// save failure into an explicit rejection the caller can report.
+// Bounds come from alarm_in_range() in model.hpp; validate() also requires a
+// terminated title, which is a string-safety property rather than a range.
 bool alarm_fields_valid(const AlarmItem& alarm) {
-    return has_terminator(alarm.title, sizeof(alarm.title)) &&
-           alarm.minute_of_day < 1440 && alarm.snooze_minutes <= 60 &&
-           alarm.weekday_mask <= 0x7f &&
-           static_cast<uint8_t>(alarm.type) <= static_cast<uint8_t>(AlarmType::kExam);
+    return has_terminator(alarm.title, sizeof(alarm.title)) && alarm_in_range(alarm);
 }
 
 esp_err_t Model::add_alarm(const AlarmItem& alarm) {
@@ -1046,7 +1040,7 @@ esp_err_t Model::configure_focus(uint16_t work_minutes, uint16_t break_minutes,
                                  const char* subject) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
-    if (work_minutes == 0 || work_minutes > 180 || break_minutes == 0 || break_minutes > 60) {
+    if (!focus_duration_in_range(work_minutes, break_minutes)) {
         return ESP_ERR_INVALID_ARG;
     }
     state_.focus.work_minutes = work_minutes;

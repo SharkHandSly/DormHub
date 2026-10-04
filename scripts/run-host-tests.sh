@@ -5,8 +5,11 @@ test_binary=$(mktemp "${TMPDIR:-/tmp}/rlcd-domain-tests.XXXXXX")
 test_storage=$(mktemp -d "${TMPDIR:-/tmp}/rlcd-runtime-tests.XXXXXX")
 trap 'rm -f "$test_binary"; rm -rf "$test_storage"' EXIT
 
+# domain_logic_test now also pins the consolidated range checks from model.hpp,
+# which pulls in esp_err.h and the FreeRTOS headers, so it needs the stubs.
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
-    -Icomponents/dormhub_domain/include tests/domain_logic_test.cpp \
+    -Itests/runtime/stubs -Icomponents/dormhub_domain/include \
+    tests/domain_logic_test.cpp \
     -o "$test_binary"
 "$test_binary"
 
