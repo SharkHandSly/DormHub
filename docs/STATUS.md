@@ -3,8 +3,8 @@
 ## 已交付
 
 - 400×300 全反射屏九页中文界面：首页、课表、任务、专注、环境、宿舍工具、每日、阅读、设置。
-- 课表页默认使用完整 CJK 字库的 10 px 中文字体显示与原始高一12班 PDF 对应的完整横向网格：左右作息时间、周一至周六课程、大课间、午休、午读、晚餐和夜自习均在一屏内；双击可逐门查看完整详情并返回全览。
-- 高一12班 PDF 作息已录入为 86 条离线课程；schema 3 迁移只替换课程，保留任务、闹钟、专注统计和设备设置。
+- 课表页使用完整 CJK 字库的 10 px 中文字体显示七天网格和作息，反白当前课程；双击从当前或最近课程开始查看完整日期详情，再返回全览。
+- 内置最新版 76 条离线课程；schema 3/4→5 迁移保留用户课程、任务、闹钟、专注统计和设备设置，并识别修正旧默认课表的周四单双周安排。
 - 每日金句、高中古诗文、英语好句与翻译：一言/今日诗词/ZenQuotes/MyMemory 联网更新，Flash 原子缓存和离线精选回退。
 - 内置完整界面中文字形，16 px 正文字体与 24 px 标题/时间字体离线编译，首页不再依赖系统字体。
 - 学期、周次、单双周、课程、教师、调停课例外和课前提醒；统一管理待办、作业、考试和日程。
@@ -12,7 +12,7 @@
 - PCF85063 RTC、SHTC3 温湿度/露点/舒适度、ADC 电量、SDMMC、按键、状态事件总线和电源状态机。
 - 环境数据每五分钟写入 CSV，并在 PSRAM 中保留 24 小时/7 天趋势聚合。
 - ES8311/ES7210 音频链路，WAV/MP3 播放、闹钟提示音，以及按键说话的离线中文固定命令识别。
-- 本地 SoftAP/APSTA、认证中文 Web 管理页、JSON 导入导出/备份、音频控制和 NimBLE 数据服务；SoftAP 与 BLE 按持久化设置互斥启动，BLE 控制字节 12 可恢复 SoftAP 并重启。
+- 本地 SoftAP/APSTA、免登录中文 Web 管理页、JSON 导入导出/备份、音频控制和 NimBLE 数据服务；管理页仅从设备热点访问，热点密码和 OTA 签名密钥保留。SoftAP 与 BLE 按持久化设置互斥启动，BLE 控制字节 12 可恢复 SoftAP 并重启。
 - SD/USB OTA、双 OTA 分区、首次启动确认和回滚；NVS CRC、模式迁移、原子文件更新、看门狗和 coredump。
 - 离线依赖已纳入仓库，`IDF_COMPONENT_MANAGER=0` 的 `fullclean` 构建作为交付验收项。
 
@@ -120,6 +120,20 @@ BLE 认证（`encrypted && authenticated` + MITM + SC + 16 字节密钥 + 每boo
 ### 约束收敛
 
 上一轮修复把闹钟约束写在三处，属结构性问题（改规则必漏改）。现已收敛到 `model.hpp` 的 `alarm_in_range()` / `course_in_range()` / `course_exception_in_range()` / `task_in_range()` / `focus_duration_in_range()`，`validate()`、各 mutator、`storage::parse_state` 共用同一份定义，并由边界值测试锁定。
+
+## 2026-10-05 管理页升级、课表助手与作业专注联动（0.6.0，未刷入设备）
+
+改动清单见 [更新日志](../CHANGELOG.md)。本轮为功能与新持久化格式，**全部未烧录到开发板**。
+
+- 验证环境：ESP-IDF v5.5.1，`IDF_COMPONENT_MANAGER=0` 的 `fullclean` 构建（即 `scripts/check-offline-build.sh` 的路径），从零编译通过，无告警失败。
+- 应用大小 4,105,248 字节（`0x3ea420`），4 MiB 应用分区剩余 89,056 字节（`0x15be0`，约 2%）；bootloader 剩余 10,192 字节（约 31%）。仍然只有约 87 KiB 余量，后续增加内嵌资源前须再核对分区。
+- 固件 SHA-256：`668502536bad958ec54fce731a69a9f3ce438e88fd475147882aed764783ff0b`（clean 构建产物，`build/dormhub.bin`）。
+- 内嵌管理页改由 `components/dormhub_web/gzip_asset.py` 确定性压缩（mtime 固定为 0、不写源文件名）：61,921 字节压缩为约 18.6 KB，节省约 42 KiB，是本次分区余量从约 45 KiB 回升的主要来源。`target_add_binary_data` 的依赖已按 ESP-IDF 5.5.1 的行为处理，clean 并行构建同样先生成压缩文件。
+- 主机回归全部通过：`run-host-tests.sh`（领域约束、重复完成撤销、专注确认与科目统计、日期解析与调停课、存储与 JSON、SHTC3）、`run-management-tests.sh`（真实 cJSON 下的定向管理接口、批量校验原子性与备份恢复）、`run-daily-tests.sh`、`run-time-tests.sh`、`run-font-tests.sh`（27,479 个 CJK 字形按 24 px 渲染，文案语料覆盖检查）。
+- 前端回归：`node --test tests/web/manage.test.cjs` 16/16 通过，覆盖 CSV/TSV 校验、重复规则、稳定编号完成与撤销、作业专注联动、轮询不覆盖正在编辑的表单，以及请求中不含页面密码头。
+- `bash -n scripts/*.sh` 与 `shellcheck scripts/*.sh` 通过，`git diff --check` 干净。
+- 浏览器验证（`tests/web/preview-server.cjs` 测试夹具 + 本机预览，**非设备固件**）：课程编辑保存、结束早于开始的行会阻止导入、Excel TSV 粘贴预览后追加成功、390×844 手机宽度无横向溢出、从作业启动专注会带入科目与作业编号。管理页已确认不再发出任何登录或密码请求。
+- **未做：** 实机烧录、串口日志、屏幕目视、按键与传感器复测。设备当前运行的仍是不含本轮改动的固件，因此 schema 4→5 迁移、免登录管理页的实机访问、课表按实际日期解析、专注结束确认与整页新排版均只有主机与浏览器层面的证据。
 
 ## 使用边界
 

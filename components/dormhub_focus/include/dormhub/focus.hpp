@@ -14,6 +14,8 @@ esp_err_t configure(Preset preset, uint16_t work_minutes = 25,
 esp_err_t toggle();
 esp_err_t complete();
 esp_err_t abandon();
+esp_err_t start_task(uint8_t task_id, uint16_t work_minutes = 25, uint16_t break_minutes = 5);
+esp_err_t confirm_task(bool completed);
 bool tick(uint32_t elapsed_seconds, time_t now, const std::tm& local);
 
 }  // namespace dormhub::focus

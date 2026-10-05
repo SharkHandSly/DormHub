@@ -22,6 +22,15 @@ trap 'rm -f "$test_binary"; rm -rf "$test_storage"' EXIT
 RLCD_TEST_STORAGE="$test_storage" "$test_binary"
 
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
+    -Itests/runtime/stubs -Icomponents/dormhub_domain/include \
+    -Icomponents/dormhub_daily/include -Icomponents/dormhub_academic/include \
+    -Icomponents/dormhub_ui/include \
+    tests/runtime/academic_test.cpp tests/runtime/storage_io.cpp \
+    components/dormhub_domain/model.cpp components/dormhub_academic/academic.cpp \
+    -Wl,--wrap=fopen,--wrap=unlink,--wrap=rename -o "$test_binary"
+RLCD_TEST_STORAGE="$test_storage" "$test_binary"
+
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
     -Icomponents/board_support/include \
     tests/runtime/shtc3_test.cpp components/board_support/shtc3.cpp \
     -o "$test_binary"

@@ -25,20 +25,15 @@ constexpr char kNamespace[] = "dormhub";
 constexpr char kStateKey[] = "state_v3";
 constexpr char kSchema2StateKey[] = "state_v2";
 constexpr char kLegacyStateKey[] = "state_v1";
-constexpr char kStateFile[] = "/flash/config/state-v4.bin";
-constexpr char kStateTemporaryFile[] = "/flash/config/state-v4.bin.tmp";
-constexpr char kStateBackupFile[] = "/flash/config/state-v4.bin.bak";
-// Schema 3 kept the same record layout and only differed in the timetable and
-// the schema stamp, so a schema 3 image can be read straight into the current
-// structure and migrated without a shadow struct.
-constexpr uint16_t kPreviousSchema = 3;
-constexpr char kPreviousStateFile[] = "/flash/config/state-v3.bin";
-constexpr char kPreviousStateTemporaryFile[] = "/flash/config/state-v3.bin.tmp";
-constexpr char kPreviousStateBackupFile[] = "/flash/config/state-v3.bin.bak";
+constexpr char kStateFile[] = "/flash/config/state-v5.bin";
+constexpr char kStateTemporaryFile[] = "/flash/config/state-v5.bin.tmp";
+constexpr char kStateBackupFile[] = "/flash/config/state-v5.bin.bak";
 constexpr uint32_t kMagic = 0x44485542;  // DHUB
-constexpr uint16_t kSchema = 4;
+constexpr uint16_t kSchema = 5;
 constexpr int64_t kDaySeconds = 24 * 60 * 60;
+constexpr int64_t kLastTaskEpoch = 4102444800LL;  // same 2100 bound as management/import
 constexpr uint8_t kMetadataVersion = 1;
+FocusDay& subject_focus_day(PersistentState& state, int32_t day_key);
 
 struct HeapStateDeleter {
     void operator()(PersistentState* state) const { heap_caps_free(state); }
@@ -52,7 +47,8 @@ HeapState allocate_state() {
     return HeapState(static_cast<PersistentState*>(storage));
 }
 
-bool read_state_file(const char* path, PersistentState* state) {
+template <typename T>
+bool read_state_file(const char* path, T* state) {
     FILE* file = std::fopen(path, "rb");
     if (file == nullptr) return false;
     const bool complete = std::fread(state, 1, sizeof(*state), file) == sizeof(*state) &&
@@ -153,6 +149,39 @@ struct LegacyPersistentState {
     uint32_t crc32;
 };
 
+struct FocusStateV4 {
+    char subject[48];
+    uint16_t work_minutes;
+    uint16_t break_minutes;
+    uint32_t remaining_seconds;
+    uint32_t today_focus_seconds;
+    uint16_t completed_cycles;
+    FocusStatus status;
+    FocusStatus paused_phase;
+    FocusDay history[kFocusHistoryDays];
+};
+
+// Exact historical image: TaskItem and AlarmItem keep their old record size.
+struct PersistentStateV4 {
+    uint32_t magic;
+    uint16_t schema_version;
+    uint16_t size;
+    SemesterSettings semester;
+    uint8_t course_count, course_exception_count, task_count, alarm_count, dorm_item_count;
+    uint8_t reserved[3];
+    Course courses[kMaxCourses];
+    CourseException course_exceptions[kMaxCourseExceptions];
+    TaskItem tasks[kMaxTasks];
+    AlarmItem alarms[kMaxAlarms];
+    FocusStateV4 focus;
+    DormItem dorm_items[kMaxDormItems];
+    DeviceSettings settings;
+    ReaderState reader;
+    uint32_t crc32;
+};
+static_assert(sizeof(FocusStateV4) == 148, "Legacy focus image changed");
+static_assert(sizeof(PersistentStateV4) == 25656, "Legacy image changed");
+
 // Exact schema-2 layout. The new class timetable needs more than the former
 // 24-course capacity, so migration reads the old blob separately and keeps
 // all non-course user data intact.
@@ -171,7 +200,7 @@ struct Schema2PersistentState {
     CourseException course_exceptions[kMaxCourseExceptions];
     TaskItem tasks[kMaxTasks];
     AlarmItem alarms[kMaxAlarms];
-    FocusState focus;
+    FocusStateV4 focus;
     DormItem dorm_items[kMaxDormItems];
     DeviceSettings settings;
     ReaderState reader;
@@ -191,6 +220,28 @@ void copy_text(char* destination, size_t size, const char* source) {
 
 bool has_terminator(const char* value, size_t size) {
     return std::memchr(value, '\0', size) != nullptr;
+}
+
+void restore_legacy_focus(FocusState& focus, const FocusStateV4& old) {
+    focus = {};
+    std::memcpy(&focus, &old, sizeof(old));
+}
+
+bool upgrade_previous(const PersistentStateV4& old, PersistentState& state) {
+    if (old.magic != kMagic || (old.schema_version != 3 && old.schema_version != 4) ||
+        old.size != sizeof(old) || old.crc32 != calculate_crc(old) ||
+        old.course_count > kMaxCourses || old.course_exception_count > kMaxCourseExceptions ||
+        old.task_count > kMaxTasks || old.alarm_count > kMaxAlarms ||
+        old.dorm_item_count > kMaxDormItems) return false;
+    state = {};
+    std::memcpy(&state, &old, offsetof(PersistentStateV4, focus));
+    restore_legacy_focus(state.focus, old.focus);
+    std::copy_n(old.dorm_items, kMaxDormItems, state.dorm_items);
+    state.settings = old.settings;
+    state.reader = old.reader;
+    for (uint8_t i = 0; i < state.task_count; ++i) state.tasks[i].id = 0;
+    for (uint8_t i = 0; i < state.alarm_count; ++i) state.alarms[i].id = 0;
+    return true;
 }
 
 void add_timetable_course(PersistentState& state, uint8_t weekday, const char* name,
@@ -237,7 +288,7 @@ void install_timetable(PersistentState& state) {
         {"数学", "数学", "化学", "无声自习", "体育", "政治", "语文", "历史", "英语", "英语", "数学自习"},
     };
     // Thursday period 7 alternates with the teaching week.
-    constexpr uint8_t kAlternatingDay = 4;
+    constexpr uint8_t kAlternatingDay = 3;
     constexpr uint8_t kAlternatingSlot = 6;
     for (uint8_t day = 0; day < 5; ++day) {
         for (size_t slot = 0; slot < std::size(period_times); ++slot) {
@@ -261,6 +312,47 @@ void install_timetable(PersistentState& state) {
         add_timetable_course(state, 6, saturday_subjects[slot], period_times[slot][0],
                              period_times[slot][1]);
     }
+}
+
+uint8_t allocate_record_id(PersistentState& state, bool task) {
+    uint8_t& next = task ? state.next_task_id : state.next_alarm_id;
+    for (unsigned attempt = 0; attempt < 255; ++attempt) {
+        if (++next == 0) ++next;
+        bool used = false;
+        if (task) {
+            used = next == state.focus.task_id || next == state.focus.pending_task_id;
+            for (uint8_t i = 0; i < state.task_count; ++i) used = used || state.tasks[i].id == next;
+            for (const TaskCompletion& undo : state.task_completions)
+                used = used || (undo.valid && undo.task_id == next);
+        } else {
+            for (uint8_t i = 0; i < state.alarm_count; ++i) used = used || state.alarms[i].id == next;
+        }
+        if (!used) return next;
+    }
+    return 0;
+}
+
+void fix_seeded_timetable(PersistentState& state) {
+    int thursday = -1, friday_odd = -1, friday_even = -1;
+    for (uint8_t i = 0; i < state.course_count; ++i) {
+        const Course& course = state.courses[i];
+        if (course.start_minute != 880 || course.end_minute != 925 ||
+            course.week_mask != 0x0003FFFF || course.remind_minutes != 10 ||
+            course.enabled != 1 || course.teacher[0] != '\0' ||
+            (course.room[0] != '\0' && std::strcmp(course.room, "高一12班") != 0)) continue;
+        if (course.weekday == 4 && course.parity == WeekParity::kEvery &&
+            std::strcmp(course.name, "音乐") == 0) thursday = i;
+        if (course.weekday == 5 && course.parity == WeekParity::kOdd &&
+            std::strcmp(course.name, "音乐") == 0) friday_odd = i;
+        if (course.weekday == 5 && course.parity == WeekParity::kEven &&
+            std::strcmp(course.name, "美术") == 0) friday_even = i;
+    }
+    // Require the entire historical seed signature, leaving custom entries alone.
+    if (thursday < 0 || friday_odd < 0 || friday_even < 0) return;
+    state.courses[thursday].parity = WeekParity::kOdd;
+    state.courses[friday_even].weekday = 4;
+    copy_text(state.courses[friday_odd].name, sizeof(Course::name), "语文");
+    state.courses[friday_odd].parity = WeekParity::kEvery;
 }
 
 bool normalize_metadata(PersistentState& state) {
@@ -311,15 +403,58 @@ bool normalize_metadata(PersistentState& state) {
             changed = true;
         }
     }
+    bool task_ids[256]{};
     for (uint8_t i = 0; i < state.task_count; ++i) {
         TaskItem& task = state.tasks[i];
         if (legacy || task.metadata_version != kMetadataVersion) {
             task.reminder_fired = 0;
             changed = true;
         }
-        if (task.metadata_version != kMetadataVersion || task.reserved != 0) changed = true;
+        if (task.id == 0 || task_ids[task.id]) {
+            task.id = allocate_record_id(state, true);
+            changed = true;
+        }
+        task_ids[task.id] = true;
+        if (task.metadata_version != kMetadataVersion) changed = true;
         task.metadata_version = kMetadataVersion;
-        task.reserved = 0;
+        if (state.task_completions[i].valid && state.task_completions[i].task_id != task.id) {
+            state.task_completions[i] = {};
+            changed = true;
+        }
+    }
+    bool alarm_ids[256]{};
+    for (uint8_t i = 0; i < state.alarm_count; ++i) {
+        AlarmItem& alarm = state.alarms[i];
+        if (alarm.id == 0 || alarm_ids[alarm.id]) {
+            alarm.id = allocate_record_id(state, false);
+            changed = true;
+        }
+        alarm_ids[alarm.id] = true;
+    }
+    bool task_exists = state.focus.task_id == 0, pending_exists = state.focus.pending_task_id == 0;
+    for (uint8_t i = 0; i < state.task_count; ++i) {
+        task_exists = task_exists || state.tasks[i].id == state.focus.task_id;
+        pending_exists = pending_exists || state.tasks[i].id == state.focus.pending_task_id;
+    }
+    if (!task_exists) { state.focus.task_id = 0; changed = true; }
+    if (!pending_exists) {
+        state.focus.pending_task_id = 0;
+        state.focus.pending_task_due_epoch = 0;
+        changed = true;
+    }
+    bool rule_ids[256]{};
+    for (uint8_t i = 0; i < state.calendar_rule_count; ++i) {
+        CalendarRule& rule = state.calendar_rules[i];
+        if (rule.id == 0 || rule_ids[rule.id]) {
+            for (unsigned id = 1; id < 256; ++id) {
+                bool used = false;
+                for (uint8_t j = 0; j < state.calendar_rule_count; ++j)
+                    used = used || state.calendar_rules[j].id == id;
+                if (!used) { rule.id = static_cast<uint8_t>(id); break; }
+            }
+            changed = true;
+        }
+        rule_ids[rule.id] = true;
     }
     if (legacy || (state.focus.paused_phase != FocusStatus::kRunning &&
                    state.focus.paused_phase != FocusStatus::kBreak)) {
@@ -369,6 +504,49 @@ int64_t advance_repeat(int64_t epoch, RepeatRule repeat) {
         default:
             return epoch;
     }
+}
+
+esp_err_t change_task_completion(PersistentState& state, size_t index, bool completed) {
+    TaskItem& task = state.tasks[index];
+    TaskCompletion& undo = state.task_completions[index];
+    if (!completed) {
+        if (undo.valid && undo.task_id == task.id) {
+            task.due_epoch = undo.due_epoch;
+            task.reminder_epoch = undo.reminder_epoch;
+            task.reminder_fired = undo.reminder_fired;
+            task.status = undo.status;
+            task.completed = undo.completed;
+            undo = {};
+        } else {
+            task.status = TaskStatus::kOpen;
+            task.completed = 0;
+        }
+    } else if (task.status == TaskStatus::kOpen) {
+        int64_t next_due = task.due_epoch;
+        int64_t next_reminder = task.reminder_epoch;
+        if (task.repeat != RepeatRule::kNone && task.due_epoch > 0) {
+            if (task.due_epoch > kLastTaskEpoch || task.reminder_epoch < 0 ||
+                task.reminder_epoch > kLastTaskEpoch) return ESP_ERR_INVALID_ARG;
+            next_due = advance_repeat(task.due_epoch, task.repeat);
+            if (next_due <= task.due_epoch || next_due > kLastTaskEpoch) return ESP_ERR_INVALID_ARG;
+            const int64_t shift = next_due - task.due_epoch;
+            if (task.reminder_epoch > 0) {
+                if (task.reminder_epoch > kLastTaskEpoch - shift) return ESP_ERR_INVALID_ARG;
+                next_reminder += shift;
+            }
+        }
+        undo = {task.due_epoch, task.reminder_epoch, task.id, 1, task.reminder_fired, task.status, task.completed};
+        if (task.repeat != RepeatRule::kNone && task.due_epoch > 0) {
+            task.due_epoch = next_due;
+            task.reminder_epoch = next_reminder;
+            task.reminder_fired = 0;
+        } else {
+            task.completed = 1;
+            task.status = TaskStatus::kCompleted;
+        }
+        if (state.focus.task_id == task.id) state.focus.task_id = 0;
+    }
+    return ESP_OK;
 }
 
 bool load_blob(const char* key, void* destination, size_t expected_size) {
@@ -457,7 +635,8 @@ bool Model::validate(const PersistentState& state, uint16_t schema_version) {
         state.size != sizeof(state) || state.course_count > kMaxCourses ||
         state.course_exception_count > kMaxCourseExceptions ||
         state.task_count > kMaxTasks || state.alarm_count > kMaxAlarms ||
-        state.dorm_item_count > kMaxDormItems || state.semester.total_weeks == 0 ||
+        state.dorm_item_count > kMaxDormItems || state.calendar_rule_count > kMaxCalendarRules ||
+        state.subject_focus_count > kMaxFocusSubjects || state.semester.total_weeks == 0 ||
         state.semester.total_weeks > 32 || state.semester.end_epoch <= state.semester.start_epoch ||
         state.settings.volume_percent > 100) {
         return false;
@@ -482,16 +661,29 @@ bool Model::validate(const PersistentState& state, uint16_t schema_version) {
         if (!has_terminator(task.title, sizeof(task.title)) ||
             !has_terminator(task.description, sizeof(task.description)) ||
             !has_terminator(task.course, sizeof(task.course)) ||
-            !task_in_range(task)) {
+            !task_in_range(task) || task.id == 0) {
             return false;
         }
+        for (uint8_t j = 0; j < i; ++j) if (state.tasks[j].id == task.id) return false;
+        const TaskCompletion& undo = state.task_completions[i];
+        if (undo.valid && (undo.task_id != task.id || static_cast<uint8_t>(undo.status) > 2))
+            return false;
     }
     for (uint8_t i = 0; i < state.alarm_count; ++i) {
         const AlarmItem& alarm = state.alarms[i];
-        if (!has_terminator(alarm.title, sizeof(alarm.title)) || !alarm_in_range(alarm)) {
+        if (!has_terminator(alarm.title, sizeof(alarm.title)) || !alarm_in_range(alarm) || alarm.id == 0) {
             return false;
         }
+        for (uint8_t j = 0; j < i; ++j) if (state.alarms[j].id == alarm.id) return false;
     }
+    for (uint8_t i = 0; i < state.calendar_rule_count; ++i) {
+        if (!calendar_rule_in_range(state.calendar_rules[i]) || state.calendar_rules[i].id == 0)
+            return false;
+        for (uint8_t j = 0; j < i; ++j)
+            if (state.calendar_rules[i].id == state.calendar_rules[j].id) return false;
+    }
+    for (uint8_t i = 0; i < state.subject_focus_count; ++i)
+        if (!has_terminator(state.subject_focus[i].subject, sizeof(FocusSubjectStats::subject))) return false;
     if (!has_terminator(state.focus.subject, sizeof(state.focus.subject)) ||
         !focus_duration_in_range(state.focus.work_minutes, state.focus.break_minutes) ||
         static_cast<uint8_t>(state.focus.status) > 3 ||
@@ -553,40 +745,38 @@ esp_err_t Model::initialize() {
         return ESP_OK;
     }
 
-    // Schema 3 kept the same record layout and differed only in the timetable,
-    // so the previous image is read straight into the current structure and
-    // just the courses are replaced. Without this path, bumping the schema
-    // would fail validation and reset every task, alarm, focus statistic and
-    // setting the device already held.
-    auto previous = std::unique_ptr<PersistentState>(new (std::nothrow) PersistentState{});
+    // Read the exact old image; never reinterpret a schema-5 structure as an
+    // older layout, and preserve customized courses as well as other user data.
+    auto previous = std::unique_ptr<PersistentStateV4>(new (std::nothrow) PersistentStateV4{});
     if (!previous) return ESP_ERR_NO_MEM;
     bool previous_valid = false;
-    for (const char* path : {kPreviousStateFile, kPreviousStateTemporaryFile,
-                             kPreviousStateBackupFile}) {
+    for (const char* path : {"/flash/config/state-v4.bin", "/flash/config/state-v4.bin.tmp",
+                             "/flash/config/state-v4.bin.bak", "/flash/config/state-v3.bin",
+                             "/flash/config/state-v3.bin.tmp", "/flash/config/state-v3.bin.bak"}) {
         if (read_state_file(path, previous.get()) &&
-            validate(*previous, kPreviousSchema)) {
+            upgrade_previous(*previous, *loaded)) {
             previous_valid = true;
             break;
         }
     }
     if (!previous_valid) {
         previous_valid = load_blob(kStateKey, previous.get(), sizeof(*previous)) &&
-                        validate(*previous, kPreviousSchema);
+                        upgrade_previous(*previous, *loaded);
     }
     if (previous_valid) {
-        state_ = *previous;
-        install_timetable(state_);
+        state_ = *loaded;
+        fix_seeded_timetable(state_);
         (void)normalize_metadata(state_);
         (void)pause_restored_focus(state_.focus);
         const esp_err_t migration_result = save();
         if (migration_result != ESP_OK) return migration_result;
-        (void)unlink(kPreviousStateFile);
-        (void)unlink(kPreviousStateTemporaryFile);
-        (void)unlink(kPreviousStateBackupFile);
+        for (const char* path : {"/flash/config/state-v4.bin", "/flash/config/state-v4.bin.tmp",
+                                 "/flash/config/state-v4.bin.bak", "/flash/config/state-v3.bin",
+                                 "/flash/config/state-v3.bin.tmp", "/flash/config/state-v3.bin.bak"})
+            (void)unlink(path);
         erase_legacy_nvs_states();
         ESP_LOGI(kTag,
-                 "Migrated schema 3 to 4: installed the current timetable; "
-                 "preserved tasks, alarms, focus and settings (courses=%u tasks=%u)",
+                 "Migrated schema 3/4 to 5; preserved customized timetable and user data (courses=%u tasks=%u)",
                  state_.course_count, state_.task_count);
         return ESP_OK;
     }
@@ -616,11 +806,13 @@ esp_err_t Model::initialize() {
         std::copy_n(schema2->tasks, state_.task_count, state_.tasks);
         state_.alarm_count = std::min<uint8_t>(schema2->alarm_count, kMaxAlarms);
         std::copy_n(schema2->alarms, state_.alarm_count, state_.alarms);
-        state_.focus = schema2->focus;
+        restore_legacy_focus(state_.focus, schema2->focus);
         state_.dorm_item_count = std::min<uint8_t>(schema2->dorm_item_count, kMaxDormItems);
         std::copy_n(schema2->dorm_items, state_.dorm_item_count, state_.dorm_items);
         state_.settings = schema2->settings;
         state_.reader = schema2->reader;
+        for (uint8_t i = 0; i < state_.task_count; ++i) state_.tasks[i].id = 0;
+        for (uint8_t i = 0; i < state_.alarm_count; ++i) state_.alarms[i].id = 0;
         ESP_LOGI(kTag,
                  "Migrated schema 2 to 4: installed the current timetable; "
                  "preserved tasks, alarms, focus and settings");
@@ -713,7 +905,7 @@ esp_err_t Model::save() {
     return result;
 }
 
-esp_err_t Model::replace(const PersistentState& replacement) {
+esp_err_t Model::replace(const PersistentState& replacement, bool preserve_runtime) {
     const esp_err_t lock_result = lock();
     if (lock_result != ESP_OK) return lock_result;
     HeapState candidate = allocate_state();
@@ -742,7 +934,7 @@ esp_err_t Model::replace(const PersistentState& replacement) {
     const esp_err_t result = write_state_blob(*candidate);
     if (result == ESP_OK) {
         state_ = *candidate;
-        active_alarm_ = -1;
+        if (!preserve_runtime) active_alarm_ = -1;
     }
     unlock();
     return result;
@@ -860,7 +1052,14 @@ esp_err_t Model::add_task(const TaskItem& task) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (state_.task_count >= kMaxTasks) return ESP_ERR_NO_MEM;
-    state_.tasks[state_.task_count++] = task;
+    if (!task_in_range(task) || !has_terminator(task.title, sizeof(task.title)) ||
+        !has_terminator(task.description, sizeof(task.description)) ||
+        !has_terminator(task.course, sizeof(task.course))) return ESP_ERR_INVALID_ARG;
+    const uint8_t id = allocate_record_id(state_, true);
+    if (id == 0) return ESP_ERR_NO_MEM;
+    state_.task_completions[state_.task_count] = {};
+    state_.tasks[state_.task_count] = task;
+    state_.tasks[state_.task_count++].id = id;
     (void)normalize_metadata(state_);
     return save();
 }
@@ -869,7 +1068,26 @@ esp_err_t Model::update_task(size_t index, const TaskItem& task) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (index >= state_.task_count) return ESP_ERR_NOT_FOUND;
+    if (!task_in_range(task) || !has_terminator(task.title, sizeof(task.title)) ||
+        !has_terminator(task.description, sizeof(task.description)) ||
+        !has_terminator(task.course, sizeof(task.course))) return ESP_ERR_INVALID_ARG;
+    const TaskItem previous = state_.tasks[index];
     state_.tasks[index] = task;
+    state_.tasks[index].id = previous.id;
+    state_.tasks[index].metadata_version = kMetadataVersion;
+    state_.tasks[index].completed = task.status == TaskStatus::kCompleted;
+    if (task.reminder_epoch == previous.reminder_epoch) state_.tasks[index].reminder_fired = previous.reminder_fired;
+    else state_.tasks[index].reminder_fired = 0;
+    if (task.due_epoch != previous.due_epoch || task.reminder_epoch != previous.reminder_epoch ||
+        task.repeat != previous.repeat || task.status != previous.status) state_.task_completions[index] = {};
+    // Editing the deadline keeps the same assignment linked to this session.
+    // A completion elsewhere clears task_id, so its old confirmation cannot
+    // be retargeted to the next recurring occurrence by a subsequent edit.
+    if (task.due_epoch != previous.due_epoch && state_.focus.task_id == previous.id) {
+        state_.focus.task_due_epoch = task.due_epoch;
+        if (state_.focus.pending_task_id == previous.id)
+            state_.focus.pending_task_due_epoch = task.due_epoch;
+    }
     (void)normalize_metadata(state_);
     return save();
 }
@@ -878,9 +1096,20 @@ esp_err_t Model::remove_task(size_t index) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (index >= state_.task_count) return ESP_ERR_NOT_FOUND;
-    for (size_t i = index + 1; i < state_.task_count; ++i) state_.tasks[i - 1] = state_.tasks[i];
+    const uint8_t id = state_.tasks[index].id;
+    if (state_.focus.task_id == id) state_.focus.task_id = 0;
+    if (state_.focus.pending_task_id == id) {
+        state_.focus.pending_task_id = 0;
+        if (state_.focus.status == FocusStatus::kPaused && state_.focus.paused_phase == FocusStatus::kBreak)
+            state_.focus.status = FocusStatus::kBreak;
+    }
+    for (size_t i = index + 1; i < state_.task_count; ++i) {
+        state_.tasks[i - 1] = state_.tasks[i];
+        state_.task_completions[i - 1] = state_.task_completions[i];
+    }
     --state_.task_count;
     state_.tasks[state_.task_count] = {};
+    state_.task_completions[state_.task_count] = {};
     return save();
 }
 
@@ -889,15 +1118,28 @@ esp_err_t Model::toggle_next_task() {
     if (!guard.locked()) return guard.error();
     const int index = next_task_index();
     if (index < 0) return ESP_ERR_NOT_FOUND;
-    TaskItem& task = state_.tasks[index];
-    if (task.repeat != RepeatRule::kNone && task.due_epoch > 0) {
-        task.due_epoch = advance_repeat(task.due_epoch, task.repeat);
-        if (task.reminder_epoch > 0) task.reminder_epoch = advance_repeat(task.reminder_epoch, task.repeat);
-        task.reminder_fired = 0;
-    } else {
-        task.completed = 1;
-        task.status = TaskStatus::kCompleted;
-    }
+    return set_task_completed(state_.tasks[index].id, true);
+}
+
+int Model::task_index_by_id(uint8_t id) const {
+    if (id == 0) return -1;
+    for (uint8_t i = 0; i < state_.task_count; ++i) if (state_.tasks[i].id == id) return i;
+    return -1;
+}
+
+int Model::alarm_index_by_id(uint8_t id) const {
+    if (id == 0) return -1;
+    for (uint8_t i = 0; i < state_.alarm_count; ++i) if (state_.alarms[i].id == id) return i;
+    return -1;
+}
+
+esp_err_t Model::set_task_completed(uint8_t id, bool completed) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    const int index = task_index_by_id(id);
+    if (index < 0) return ESP_ERR_NOT_FOUND;
+    const esp_err_t result = change_task_completion(state_, index, completed);
+    if (result != ESP_OK) return result;
     return save();
 }
 
@@ -912,7 +1154,10 @@ esp_err_t Model::add_alarm(const AlarmItem& alarm) {
     if (!guard.locked()) return guard.error();
     if (!alarm_fields_valid(alarm)) return ESP_ERR_INVALID_ARG;
     if (state_.alarm_count >= kMaxAlarms) return ESP_ERR_NO_MEM;
-    state_.alarms[state_.alarm_count++] = alarm;
+    const uint8_t id = allocate_record_id(state_, false);
+    if (id == 0) return ESP_ERR_NO_MEM;
+    state_.alarms[state_.alarm_count] = alarm;
+    state_.alarms[state_.alarm_count++].id = id;
     return save();
 }
 
@@ -921,7 +1166,9 @@ esp_err_t Model::update_alarm(size_t index, const AlarmItem& alarm) {
     if (!guard.locked()) return guard.error();
     if (!alarm_fields_valid(alarm)) return ESP_ERR_INVALID_ARG;
     if (index >= state_.alarm_count) return ESP_ERR_NOT_FOUND;
+    const uint8_t id = state_.alarms[index].id;
     state_.alarms[index] = alarm;
+    state_.alarms[index].id = id;
     return save();
 }
 
@@ -929,9 +1176,42 @@ esp_err_t Model::remove_alarm(size_t index) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     if (index >= state_.alarm_count) return ESP_ERR_NOT_FOUND;
+    if (active_alarm_ == static_cast<int>(index)) active_alarm_ = -1;
+    else if (active_alarm_ > static_cast<int>(index)) --active_alarm_;
     for (size_t i = index + 1; i < state_.alarm_count; ++i) state_.alarms[i - 1] = state_.alarms[i];
     --state_.alarm_count;
     state_.alarms[state_.alarm_count] = {};
+    return save();
+}
+
+esp_err_t Model::add_calendar_rule(const CalendarRule& rule) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    if (!calendar_rule_in_range(rule)) return ESP_ERR_INVALID_ARG;
+    if (state_.calendar_rule_count >= kMaxCalendarRules) return ESP_ERR_NO_MEM;
+    state_.calendar_rules[state_.calendar_rule_count] = rule;
+    state_.calendar_rules[state_.calendar_rule_count++].id = 0;
+    return save();
+}
+
+esp_err_t Model::update_calendar_rule(size_t index, const CalendarRule& rule) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    if (index >= state_.calendar_rule_count) return ESP_ERR_NOT_FOUND;
+    if (!calendar_rule_in_range(rule)) return ESP_ERR_INVALID_ARG;
+    const uint8_t id = state_.calendar_rules[index].id;
+    state_.calendar_rules[index] = rule;
+    state_.calendar_rules[index].id = id;
+    return save();
+}
+
+esp_err_t Model::remove_calendar_rule(size_t index) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    if (index >= state_.calendar_rule_count) return ESP_ERR_NOT_FOUND;
+    for (size_t i = index + 1; i < state_.calendar_rule_count; ++i)
+        state_.calendar_rules[i - 1] = state_.calendar_rules[i];
+    state_.calendar_rules[--state_.calendar_rule_count] = {};
     return save();
 }
 
@@ -1040,7 +1320,10 @@ esp_err_t Model::configure_focus(uint16_t work_minutes, uint16_t break_minutes,
                                  const char* subject) {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
-    if (!focus_duration_in_range(work_minutes, break_minutes)) {
+    if (state_.focus.status != FocusStatus::kIdle || state_.focus.pending_task_id != 0)
+        return ESP_ERR_INVALID_STATE;
+    if (!focus_duration_in_range(work_minutes, break_minutes) || subject == nullptr ||
+        std::strlen(subject) >= sizeof(FocusState::subject)) {
         return ESP_ERR_INVALID_ARG;
     }
     state_.focus.work_minutes = work_minutes;
@@ -1048,7 +1331,67 @@ esp_err_t Model::configure_focus(uint16_t work_minutes, uint16_t break_minutes,
     state_.focus.remaining_seconds = work_minutes * 60;
     state_.focus.status = FocusStatus::kIdle;
     state_.focus.paused_phase = FocusStatus::kRunning;
+    state_.focus.task_id = 0;
     copy_text(state_.focus.subject, sizeof(state_.focus.subject), subject);
+    return save();
+}
+
+esp_err_t Model::start_focus(uint16_t work_minutes, uint16_t break_minutes, const char* subject) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    if (state_.focus.status != FocusStatus::kIdle || state_.focus.pending_task_id != 0)
+        return ESP_ERR_INVALID_STATE;
+    if (!focus_duration_in_range(work_minutes, break_minutes) || subject == nullptr ||
+        std::strlen(subject) >= sizeof(FocusState::subject)) return ESP_ERR_INVALID_ARG;
+    FocusState& focus = state_.focus;
+    focus.work_minutes = work_minutes;
+    focus.break_minutes = break_minutes;
+    focus.remaining_seconds = work_minutes * 60;
+    focus.status = FocusStatus::kRunning;
+    focus.paused_phase = FocusStatus::kRunning;
+    focus.task_id = 0;
+    copy_text(focus.subject, sizeof(focus.subject), subject);
+    return save();
+}
+
+esp_err_t Model::start_task_focus(uint8_t task_id, uint16_t work_minutes, uint16_t break_minutes) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    const int index = task_index_by_id(task_id);
+    if (index < 0) return ESP_ERR_NOT_FOUND;
+    const TaskItem& task = state_.tasks[index];
+    if (task.status != TaskStatus::kOpen) return ESP_ERR_INVALID_STATE;
+    if (state_.focus.status != FocusStatus::kIdle || state_.focus.pending_task_id != 0)
+        return ESP_ERR_INVALID_STATE;
+    if (!focus_duration_in_range(work_minutes, break_minutes)) return ESP_ERR_INVALID_ARG;
+    FocusState& focus = state_.focus;
+    focus.work_minutes = work_minutes;
+    focus.break_minutes = break_minutes;
+    focus.remaining_seconds = work_minutes * 60;
+    focus.status = FocusStatus::kRunning;
+    focus.paused_phase = FocusStatus::kRunning;
+    focus.task_id = task_id;
+    focus.task_due_epoch = task.due_epoch;
+    copy_text(focus.subject, sizeof(focus.subject), task.course[0] ? task.course : "自主学习");
+    return save();
+}
+
+esp_err_t Model::confirm_focus_task(bool completed) {
+    ModelGuard guard(*this);
+    if (!guard.locked()) return guard.error();
+    FocusState& focus = state_.focus;
+    if (focus.pending_task_id == 0) return ESP_ERR_INVALID_STATE;
+    const int index = task_index_by_id(focus.pending_task_id);
+    if (completed && index >= 0 && state_.tasks[index].status == TaskStatus::kOpen &&
+        state_.tasks[index].due_epoch == focus.pending_task_due_epoch) {
+        const esp_err_t result = change_task_completion(state_, index, true);
+        if (result != ESP_OK) return result;
+    }
+    if (completed) focus.task_id = 0;
+    focus.pending_task_id = 0;
+    focus.pending_task_due_epoch = 0;
+    if (focus.status == FocusStatus::kPaused && focus.paused_phase == FocusStatus::kBreak)
+        focus.status = FocusStatus::kBreak;
     return save();
 }
 
@@ -1056,6 +1399,7 @@ esp_err_t Model::toggle_focus() {
     ModelGuard guard(*this);
     if (!guard.locked()) return guard.error();
     FocusState& focus = state_.focus;
+    if (focus.pending_task_id != 0) return ESP_ERR_INVALID_STATE;
     if (focus.status == FocusStatus::kIdle) {
         focus.status = FocusStatus::kRunning;
         focus.remaining_seconds = focus.work_minutes * 60;
@@ -1077,9 +1421,16 @@ esp_err_t Model::complete_focus() {
         return ESP_ERR_INVALID_STATE;
     }
     ++focus.completed_cycles;
+    ++focus.history[0].completed_cycles;
+    ++subject_focus_day(state_, focus.history[0].day_key).completed_cycles;
     focus.status = FocusStatus::kBreak;
     focus.paused_phase = FocusStatus::kBreak;
     focus.remaining_seconds = focus.break_minutes * 60;
+    if (focus.task_id != 0) {
+        focus.pending_task_id = focus.task_id;
+        focus.pending_task_due_epoch = focus.task_due_epoch;
+        focus.status = FocusStatus::kPaused;
+    }
     return save();
 }
 
@@ -1090,17 +1441,60 @@ esp_err_t Model::stop_focus() {
     focus.status = FocusStatus::kIdle;
     focus.paused_phase = FocusStatus::kRunning;
     focus.remaining_seconds = focus.work_minutes * 60;
+    focus.task_id = 0;
     return save();
 }
 
+namespace {
+time_t focus_day_epoch(int32_t day_key) {
+    std::tm local{};
+    local.tm_year = day_key / 1000 - 1900;
+    local.tm_mon = 0;
+    local.tm_mday = day_key % 1000 + 1;
+    return mktime(&local);
+}
+
+void roll_history(FocusDay* history, int32_t day_key) {
+    if (day_key < 0 || history[0].day_key == day_key) return;
+    const time_t current = focus_day_epoch(day_key);
+    for (size_t i = kFocusHistoryDays - 1; i > 0; --i) history[i] = history[i - 1];
+    history[0] = {day_key, 0, 0};
+    for (size_t i = 1; i < kFocusHistoryDays; ++i) {
+        const time_t age = current - focus_day_epoch(history[i].day_key);
+        if (history[i].day_key <= 0 || age < 0 || age >= 7 * kDaySeconds) history[i] = {};
+    }
+}
+
+FocusDay& subject_focus_day(PersistentState& state, int32_t day_key) {
+    const char* subject = state.focus.subject[0] ? state.focus.subject : "自主学习";
+    uint8_t index = 0;
+    for (; index < state.subject_focus_count; ++index)
+        if (std::strcmp(state.subject_focus[index].subject, subject) == 0) break;
+    if (index == state.subject_focus_count) {
+        if (index >= kMaxFocusSubjects - 1) {
+            index = kMaxFocusSubjects - 1;
+            subject = "其他";
+            for (uint8_t i = 0; i < state.subject_focus_count; ++i)
+                if (std::strcmp(state.subject_focus[i].subject, subject) == 0) { index = i; break; }
+        }
+        if (index >= state.subject_focus_count) {
+            ++state.subject_focus_count;
+            state.subject_focus[index] = {};
+            copy_text(state.subject_focus[index].subject, sizeof(FocusSubjectStats::subject), subject);
+        }
+    }
+    roll_history(state.subject_focus[index].history, day_key);
+    return state.subject_focus[index].history[0];
+}
+}  // namespace
+
 void Model::roll_focus_day(int32_t day_key) {
     if (day_key < 0 || state_.focus.history[0].day_key == day_key) return;
-    for (size_t i = kFocusHistoryDays - 1; i > 0; --i) {
-        state_.focus.history[i] = state_.focus.history[i - 1];
-    }
-    state_.focus.history[0] = {day_key, 0, 0};
+    roll_history(state_.focus.history, day_key);
     state_.focus.today_focus_seconds = 0;
     state_.focus.completed_cycles = 0;
+    for (uint8_t i = 0; i < state_.subject_focus_count; ++i)
+        roll_history(state_.subject_focus[i].history, day_key);
 }
 
 bool Model::tick_focus(uint32_t elapsed_seconds, int32_t day_key) {
@@ -1110,11 +1504,13 @@ bool Model::tick_focus(uint32_t elapsed_seconds, int32_t day_key) {
     FocusState& focus = state_.focus;
     if (focus.status != FocusStatus::kRunning && focus.status != FocusStatus::kBreak) return false;
     bool phase_changed = false;
+    const uint32_t previous_minutes = focus.today_focus_seconds / 60;
     while (elapsed_seconds > 0) {
         const uint32_t consumed = std::min(elapsed_seconds, focus.remaining_seconds);
         if (focus.status == FocusStatus::kRunning) {
             focus.today_focus_seconds += consumed;
             focus.history[0].focus_seconds += consumed;
+            subject_focus_day(state_, focus.history[0].day_key).focus_seconds += consumed;
         }
         focus.remaining_seconds -= consumed;
         elapsed_seconds -= consumed;
@@ -1123,16 +1519,24 @@ bool Model::tick_focus(uint32_t elapsed_seconds, int32_t day_key) {
         if (focus.status == FocusStatus::kRunning) {
             ++focus.completed_cycles;
             ++focus.history[0].completed_cycles;
+            ++subject_focus_day(state_, focus.history[0].day_key).completed_cycles;
             focus.status = FocusStatus::kBreak;
             focus.paused_phase = FocusStatus::kBreak;
             focus.remaining_seconds = static_cast<uint32_t>(focus.break_minutes) * 60U;
+            if (focus.task_id != 0) {
+                focus.pending_task_id = focus.task_id;
+                focus.pending_task_due_epoch = focus.task_due_epoch;
+                focus.status = FocusStatus::kPaused;
+                break;
+            }
         } else {
             focus.status = FocusStatus::kRunning;
             focus.paused_phase = FocusStatus::kRunning;
             focus.remaining_seconds = static_cast<uint32_t>(focus.work_minutes) * 60U;
         }
     }
-    if (phase_changed && save() != ESP_OK) return false;
+    // Checkpoint at minute boundaries; pauses/abandon/phase changes also save.
+    if ((phase_changed || focus.today_focus_seconds / 60 != previous_minutes) && save() != ESP_OK) return false;
     return phase_changed;
 }
 

@@ -33,6 +33,23 @@ lv_obj_t* s_alert_title;
 lv_obj_t* s_alert_help;
 lv_obj_t* s_timetable_page;
 lv_obj_t* s_timetable_table;
+lv_obj_t* s_timetable_title;
+bool s_current_cell_valid;
+uint8_t s_current_cell_row;
+uint8_t s_current_cell_day;
+
+void highlight_course(lv_event_t* event) {
+    if (!s_current_cell_valid) return;
+    lv_draw_task_t* task = lv_event_get_draw_task(event);
+    auto* descriptor = static_cast<lv_draw_dsc_base_t*>(lv_draw_task_get_draw_dsc(task));
+    if (descriptor->part != LV_PART_ITEMS || descriptor->id1 != s_current_cell_row + 1U ||
+        descriptor->id2 != s_current_cell_day + 2U) return;
+    if (auto* fill = lv_draw_task_get_fill_dsc(task)) {
+        fill->color = kBlack;
+        fill->opa = LV_OPA_COVER;
+    }
+    if (auto* label = lv_draw_task_get_label_dsc(task)) label->color = kWhite;
+}
 
 bool validate_homepage_fonts(const lv_font_t* font, const char* name) {
     constexpr uint32_t required_glyphs[]{
@@ -105,7 +122,7 @@ void create_timetable_page(lv_obj_t* screen) {
     constexpr int kTitleHeight = 18;
     constexpr int kTimeWidth = 62;
     constexpr int kPeriodWidth = 43;
-    constexpr int kDayWidth = 49;
+    constexpr int kDayWidth = (400 - kTimeWidth - kPeriodWidth) / kTimetableDays;
     // Every day shares one bell schedule, so there is no separate Saturday
     // time column; the freed width goes to the time and day columns.
     constexpr int kLastColumn = kTimetableDays + 1;
@@ -120,19 +137,23 @@ void create_timetable_page(lv_obj_t* screen) {
     lv_obj_set_style_pad_all(s_timetable_page, 0, 0);
     lv_obj_set_style_border_width(s_timetable_page, 0, 0);
 
-    lv_obj_t* title = make_label(s_timetable_page, 0, 0, &dormhub_zh_16);
-    lv_obj_set_size(title, kTableWidth, kTitleHeight);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
-    lv_label_set_text(title, "课程及作息时间表");
+    s_timetable_title = make_label(s_timetable_page, 0, 0, &dormhub_zh_16);
+    lv_obj_set_size(s_timetable_title, kTableWidth, kTitleHeight);
+    lv_obj_set_style_text_align(s_timetable_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_timetable_title, LV_LABEL_LONG_CLIP);
+    lv_label_set_text(s_timetable_title, "本周课表 · 双击查看逐门详情");
 
     s_timetable_table = lv_table_create(s_timetable_page);
+    lv_obj_add_flag(s_timetable_table, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+    lv_obj_add_event_cb(s_timetable_table, highlight_course, LV_EVENT_DRAW_TASK_ADDED, nullptr);
     lv_obj_remove_style_all(s_timetable_table);
     lv_obj_clear_flag(s_timetable_table, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(s_timetable_table, 0, kTitleHeight);
     lv_obj_set_size(s_timetable_table, kTableWidth, 300 - kTitleHeight);
     lv_obj_set_style_bg_color(s_timetable_table, kWhite, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_timetable_table, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_timetable_table, kWhite, LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(s_timetable_table, LV_OPA_COVER, LV_PART_ITEMS);
     lv_obj_set_style_text_color(s_timetable_table, kBlack, LV_PART_ITEMS);
     lv_obj_set_style_text_font(s_timetable_table, &dormhub_zh_10, LV_PART_ITEMS);
     lv_obj_set_style_text_align(s_timetable_table, LV_TEXT_ALIGN_CENTER, LV_PART_ITEMS);
@@ -155,7 +176,7 @@ void create_timetable_page(lv_obj_t* screen) {
     lv_table_set_cell_value(s_timetable_table, 0, 0, "作息时间");
     lv_table_set_cell_value(s_timetable_table, 0, 1, "节次");
     constexpr const char* day_names[kTimetableDays]{
-        "周一", "周二", "周三", "周四", "周五", "周六",
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日",
     };
     for (uint8_t day = 0; day < kTimetableDays; ++day) {
         lv_table_set_cell_value(s_timetable_table, 0, day + 2, day_names[day]);
@@ -178,15 +199,8 @@ void create_timetable_page(lv_obj_t* screen) {
         for (uint8_t day = 0; day < kTimetableDays; ++day) {
             lv_table_set_cell_value(s_timetable_table, table_row, day + 2, "");
         }
-        // Rows without a subject band for each day: 午休, 用餐 and 晚自习 span
-        // the week so the label reads as one block instead of six cells.
-        const bool spans_week = row == 7 || row >= 14;
-        if (spans_week) {
-            for (uint8_t col = 1; col < kLastColumn; ++col) {
-                lv_table_set_cell_ctrl(s_timetable_table, table_row, col,
-                                       LV_TABLE_CELL_CTRL_MERGE_RIGHT);
-            }
-        }
+        // Date-specific meals, study periods and cancellations use ordinary
+        // cells too; merging them would hide whole-day rules.
     }
     lv_obj_add_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
 }
@@ -292,14 +306,26 @@ esp_err_t update(const DashboardState& state) {
         state.page == Page::kTimetable && state.schedule_overview_mode;
     show_timetable(timetable_visible);
     if (timetable_visible) {
-        // Table rows that carry one subject per day: periods 1-6 sit under the
-        // morning rows, periods 7-11 after 午休 and 预备.
-        constexpr uint8_t table_rows[kTimetableSubjectRows]{
-            2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14,
-        };
+        s_current_cell_valid = state.schedule_current_valid;
+        s_current_cell_row = state.schedule_current_row;
+        s_current_cell_day = state.schedule_current_day;
+        char heading[128]{};
+        if (state.course_is_current) {
+            std::snprintf(heading, sizeof(heading), "上课中 · 距下课%ld分钟 · 双击详情",
+                          static_cast<long>(state.course_countdown_minutes));
+        } else if (state.schedule_extra_count > 0) {
+            std::snprintf(heading, sizeof(heading), "本周课表 · 另有%u门 · 双击详情",
+                          state.schedule_extra_count);
+        } else std::snprintf(heading, sizeof(heading), "本周课表 · 第%d周 · 双击详情", state.semester_week);
+        lv_label_set_text(s_timetable_title, heading);
+        for (uint8_t day = 0; day < kTimetableDays; ++day) {
+            if (state.schedule_day_labels[day][0] != '\0') {
+                lv_table_set_cell_value(s_timetable_table, 0, day + 2, state.schedule_day_labels[day]);
+            }
+        }
         for (uint8_t row = 0; row < kTimetableSubjectRows; ++row) {
             for (uint8_t day = 0; day < kTimetableDays; ++day) {
-                lv_table_set_cell_value(s_timetable_table, table_rows[row], day + 2,
+                lv_table_set_cell_value(s_timetable_table, row + 1, day + 2,
                                         state.schedule_subjects[row][day]);
             }
         }
@@ -346,25 +372,34 @@ esp_err_t update(const DashboardState& state) {
                               static_cast<unsigned long>(state.focus_remaining_seconds % 60));
                 lv_label_set_text(s_primary, text);
                 lv_label_set_text(s_secondary, "保持节奏，完成当前阶段");
-            } else if (state.course_valid && state.course_countdown_minutes <= 120) {
-                lv_label_set_text(s_title, "下一节课");
+            } else if (state.course_valid && (state.course_is_current || state.course_countdown_minutes <= 120)) {
+                lv_label_set_text(s_title, state.course_is_current ? "正在上课" : "下一节课");
                 lv_label_set_text(s_primary, state.course_name);
+                const char* countdown = state.course_is_current ? "距下课" : "还有";
                 if (state.course_room[0] != '\0') {
-                    std::snprintf(text, sizeof(text), "%02u:%02u-%02u:%02u  %s  还有%ld分钟",
+                    std::snprintf(text, sizeof(text), "%02u:%02u-%02u:%02u  %s  %s%ld分钟",
                                   state.course_start_minute / 60,
                                   state.course_start_minute % 60,
                                   state.course_end_minute / 60,
-                                  state.course_end_minute % 60, state.course_room,
+                                  state.course_end_minute % 60, state.course_room, countdown,
                                   static_cast<long>(state.course_countdown_minutes));
                 } else {
-                    std::snprintf(text, sizeof(text), "%02u:%02u-%02u:%02u  还有%ld分钟",
+                    std::snprintf(text, sizeof(text), "%02u:%02u-%02u:%02u  %s%ld分钟",
                                   state.course_start_minute / 60,
                                   state.course_start_minute % 60,
                                   state.course_end_minute / 60,
-                                  state.course_end_minute % 60,
+                                  state.course_end_minute % 60, countdown,
                                   static_cast<long>(state.course_countdown_minutes));
                 }
                 lv_label_set_text(s_secondary, text);
+            } else if (state.local_time.tm_hour >= 18) {
+                lv_label_set_text(s_title, "明日课程");
+                lv_label_set_text(s_primary, state.tomorrow_course_count > 0
+                    ? state.tomorrow_course_name : "明日没有课程");
+                std::snprintf(text, sizeof(text), "共%u项 · 首项 %02u:%02u", state.tomorrow_course_count,
+                              state.tomorrow_course_start_minute / 60,
+                              state.tomorrow_course_start_minute % 60);
+                lv_label_set_text(s_secondary, state.tomorrow_course_count > 0 ? text : "提前安排明日学习");
             } else if (state.exam_valid) {
                 lv_label_set_text(s_title, "考试倒计时");
                 lv_label_set_text(s_primary, state.exam_title);
@@ -397,21 +432,26 @@ esp_err_t update(const DashboardState& state) {
                 // ordinary page widgets hidden until detailed mode is opened.
                 break;
             }
-            std::snprintf(text, sizeof(text), "课程 %u / %u",
+            std::snprintf(text, sizeof(text), "本周课程 %u / %u",
                           state.schedule_count == 0 ? 0 : state.schedule_position + 1,
                           state.schedule_count);
             lv_label_set_text(s_title, text);
             lv_label_set_text(s_primary, state.schedule_count > 0 ? state.schedule_name : "暂无课程");
             if (state.schedule_count > 0) {
                 const char* day = weekday_name(state.schedule_weekday);
+                const time_t date = static_cast<time_t>(state.schedule_date);
+                std::tm actual_date{};
+                localtime_r(&date, &actual_date);
                 if (state.schedule_room[0] != '\0') {
-                    std::snprintf(text, sizeof(text), "%s %02u:%02u-%02u:%02u  教室 %s", day,
+                    std::snprintf(text, sizeof(text), "%d/%d %s %02u:%02u-%02u:%02u  %s",
+                                  actual_date.tm_mon + 1, actual_date.tm_mday, day,
                                   state.schedule_start_minute / 60,
                                   state.schedule_start_minute % 60,
                                   state.schedule_end_minute / 60,
                                   state.schedule_end_minute % 60, state.schedule_room);
                 } else {
-                    std::snprintf(text, sizeof(text), "%s %02u:%02u-%02u:%02u", day,
+                    std::snprintf(text, sizeof(text), "%d/%d %s %02u:%02u-%02u:%02u",
+                                  actual_date.tm_mon + 1, actual_date.tm_mday, day,
                                   state.schedule_start_minute / 60,
                                   state.schedule_start_minute % 60,
                                   state.schedule_end_minute / 60,
@@ -421,14 +461,16 @@ esp_err_t update(const DashboardState& state) {
                 std::snprintf(text, sizeof(text), "离线课表已就绪");
             }
             lv_label_set_text(s_secondary, text);
-            lv_label_set_text(s_detail, "双击浏览下一门，末尾返回全览");
+            lv_label_set_text(s_detail, state.schedule_temporary_change
+                ? "临时安排 · 双击下一门，一圈后返回全览"
+                : "双击下一门，一圈后返回全览");
             break;
         case Page::kTasks:
             lv_label_set_text(s_title, "任务 / 作业 / 考试 / 日程");
             lv_label_set_text(s_primary, state.open_tasks > 0 ? state.task_title : "全部任务已完成");
             std::snprintf(text, sizeof(text), "%s  剩余 %u 项", state.task_type, state.open_tasks);
             lv_label_set_text(s_secondary, text);
-            lv_label_set_text(s_detail, "双击切换任务状态");
+            lv_label_set_text(s_detail, "双击从此任务开始专注 · 完成可用管理页");
             break;
         case Page::kFocus:
             lv_label_set_text(s_title, focus_name(state.focus_status));
@@ -516,19 +558,20 @@ esp_err_t update(const DashboardState& state) {
             break;
         case Page::kSettings:
             lv_label_set_text(s_title, "设备设置");
-            std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
-                          state.muted ? "静音" : "有声");
+            if (state.softap_enabled) std::snprintf(text, sizeof(text), "热点 %s", state.softap_ssid);
+            else std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
+                               state.muted ? "静音" : "有声");
             lv_label_set_text(s_primary, text);
             if (state.softap_enabled) {
-                std::snprintf(text, sizeof(text), "免打扰%s  本地管理开启",
-                              state.do_not_disturb ? "开启" : "关闭");
+                std::snprintf(text, sizeof(text), "音量%u%% %s · 免打扰%s", state.volume_percent,
+                              state.muted ? "静音" : "有声", state.do_not_disturb ? "开启" : "关闭");
             } else {
                 std::snprintf(text, sizeof(text), "免打扰%s  BLE配对码 %06lu",
                               state.do_not_disturb ? "开启" : "关闭",
                               static_cast<unsigned long>(state.ble_passkey));
             }
             lv_label_set_text(s_secondary, text);
-            std::snprintf(text, sizeof(text), "管理密码 %s", state.web_password);
+            std::snprintf(text, sizeof(text), "热点密码 %s\n同时用于升级签名", state.web_password);
             lv_label_set_text(s_detail, text);
             break;
         default:
@@ -541,6 +584,11 @@ esp_err_t update(const DashboardState& state) {
     } else if (state.reminder_ringing) {
         lv_label_set_text(s_alert_title, state.reminder_title);
         lv_label_set_text(s_alert_help, state.reminder_detail);
+        lv_obj_remove_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
+    } else if (state.focus_completion_pending) {
+        lv_label_set_text(s_alert_title, state.focus_task_title[0] != '\0'
+            ? state.focus_task_title : "这项任务完成了吗？");
+        lv_label_set_text(s_alert_help, "任务完成了吗？\n双击完成 · 单击稍后");
         lv_obj_remove_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_alarm_overlay, LV_OBJ_FLAG_HIDDEN);

@@ -1,6 +1,7 @@
 #include "dormhub/storage.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -9,10 +10,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <strings.h>
+#include <initializer_list>
 
 #include "cJSON.h"
 #include "dormhub/board.hpp"
 #include "dormhub/model.hpp"
+#include "dormhub/focus_recovery.hpp"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
@@ -118,7 +121,7 @@ void add_number(cJSON* object, const char* name, double value) {
 cJSON* state_to_json(const PersistentState& state) {
     cJSON* root = cJSON_CreateObject();
     if (root == nullptr) return nullptr;
-    cJSON_AddNumberToObject(root, "schema", 2);
+    cJSON_AddNumberToObject(root, "schema", 3);
     cJSON* semester = cJSON_AddObjectToObject(root, "semester");
     add_number(semester, "start", state.semester.start_epoch);
     add_number(semester, "end", state.semester.end_epoch);
@@ -162,6 +165,7 @@ cJSON* state_to_json(const PersistentState& state) {
     for (uint8_t i = 0; i < state.task_count; ++i) {
         const TaskItem& task = state.tasks[i];
         cJSON* item = cJSON_CreateObject();
+        add_number(item, "id", task.id);
         add_string(item, "title", task.title);
         add_string(item, "description", task.description);
         add_string(item, "course", task.course);
@@ -171,6 +175,17 @@ cJSON* state_to_json(const PersistentState& state) {
         add_number(item, "status", static_cast<uint8_t>(task.status));
         add_number(item, "priority", task.priority);
         add_number(item, "repeat", static_cast<uint8_t>(task.repeat));
+        cJSON_AddBoolToObject(item, "reminder_fired", task.reminder_fired != 0);
+        cJSON_AddBoolToObject(item, "can_undo_repeat", task.repeat != RepeatRule::kNone && state.task_completions[i].valid != 0);
+        const TaskCompletion& previous = state.task_completions[i];
+        if (previous.valid) {
+            cJSON* undo = cJSON_AddObjectToObject(item, "completion");
+            add_number(undo, "due", previous.due_epoch);
+            add_number(undo, "reminder", previous.reminder_epoch);
+            add_number(undo, "status", static_cast<uint8_t>(previous.status));
+            cJSON_AddBoolToObject(undo, "completed", previous.completed != 0);
+            cJSON_AddBoolToObject(undo, "reminder_fired", previous.reminder_fired != 0);
+        }
         cJSON_AddItemToArray(tasks, item);
     }
 
@@ -178,6 +193,7 @@ cJSON* state_to_json(const PersistentState& state) {
     for (uint8_t i = 0; i < state.alarm_count; ++i) {
         const AlarmItem& alarm = state.alarms[i];
         cJSON* item = cJSON_CreateObject();
+        add_number(item, "id", alarm.id);
         add_string(item, "title", alarm.title);
         add_number(item, "one_shot", alarm.one_shot_epoch);
         add_number(item, "minute", alarm.minute_of_day);
@@ -186,6 +202,7 @@ cJSON* state_to_json(const PersistentState& state) {
         add_number(item, "type", static_cast<uint8_t>(alarm.type));
         cJSON_AddBoolToObject(item, "enabled", alarm.enabled != 0);
         cJSON_AddBoolToObject(item, "gradual", alarm.gradual_volume != 0);
+        cJSON_AddBoolToObject(item, "fired_latch", alarm.fired_latch != 0);
         cJSON_AddItemToArray(alarms, item);
     }
 
@@ -197,6 +214,12 @@ cJSON* state_to_json(const PersistentState& state) {
     add_number(focus, "cycles", state.focus.completed_cycles);
     add_number(focus, "remaining_seconds", state.focus.remaining_seconds);
     add_number(focus, "status", static_cast<uint8_t>(state.focus.status));
+    add_number(focus, "paused_phase", static_cast<uint8_t>(state.focus.paused_phase));
+    add_number(focus, "task_id", state.focus.task_id);
+    add_number(focus, "task_due", state.focus.task_due_epoch);
+    add_number(focus, "pending_task_id", state.focus.pending_task_id);
+    add_number(focus, "pending_task_due", state.focus.pending_task_due_epoch);
+    cJSON_AddBoolToObject(focus, "awaiting_completion", state.focus.pending_task_id != 0);
     cJSON* history = cJSON_AddArrayToObject(focus, "history");
     for (const FocusDay& day : state.focus.history) {
         cJSON* item = cJSON_CreateObject();
@@ -204,6 +227,36 @@ cJSON* state_to_json(const PersistentState& state) {
         add_number(item, "seconds", day.focus_seconds);
         add_number(item, "cycles", day.completed_cycles);
         cJSON_AddItemToArray(history, item);
+    }
+
+    cJSON* subjects = cJSON_AddArrayToObject(focus, "subject_history");
+    for (uint8_t i = 0; i < state.subject_focus_count; ++i) {
+        const FocusSubjectStats& stats = state.subject_focus[i];
+        cJSON* item = cJSON_CreateObject();
+        add_string(item, "subject", stats.subject);
+        uint32_t seconds = 0;
+        cJSON* days = cJSON_AddArrayToObject(item, "days");
+        for (const FocusDay& day : stats.history) {
+            cJSON* entry = cJSON_CreateObject();
+            add_number(entry, "day", day.day_key);
+            add_number(entry, "seconds", day.focus_seconds);
+            add_number(entry, "cycles", day.completed_cycles);
+            seconds += day.focus_seconds;
+            cJSON_AddItemToArray(days, entry);
+        }
+        add_number(item, "seconds", seconds);
+        cJSON_AddItemToArray(subjects, item);
+    }
+    cJSON* rules = cJSON_AddArrayToObject(root, "calendar_rules");
+    for (uint8_t i = 0; i < state.calendar_rule_count; ++i) {
+        const CalendarRule& rule = state.calendar_rules[i];
+        cJSON* item = cJSON_CreateObject();
+        add_number(item, "id", rule.id);
+        add_number(item, "type", static_cast<uint8_t>(rule.type));
+        add_number(item, "start_date", rule.start_date);
+        add_number(item, "end_date", rule.end_date);
+        add_number(item, "source_date", rule.source_date);
+        cJSON_AddItemToArray(rules, item);
     }
 
     cJSON* tools = cJSON_AddArrayToObject(root, "dorm_tools");
@@ -258,8 +311,112 @@ uint8_t read_bool(const cJSON* object, const char* name, uint8_t fallback) {
     return cJSON_IsBool(value) ? static_cast<uint8_t>(cJSON_IsTrue(value)) : fallback;
 }
 
+struct NumberBound { const char* key; int64_t low; int64_t high; };
+struct TextBound { const char* key; size_t capacity; };
+bool valid_fields(const cJSON* object, std::initializer_list<NumberBound> numbers = {},
+                  std::initializer_list<TextBound> strings = {},
+                  std::initializer_list<const char*> flags = {}) {
+    if (!cJSON_IsObject(object)) return false;
+    for (const auto& bound : numbers) {
+        const auto* value = member(object, bound.key);
+        if (value && (!cJSON_IsNumber(value) || !std::isfinite(value->valuedouble) ||
+            std::floor(value->valuedouble) != value->valuedouble ||
+            value->valuedouble < static_cast<double>(bound.low) ||
+            value->valuedouble > static_cast<double>(bound.high))) return false;
+    }
+    for (const auto& bound : strings) {
+        const auto* value = member(object, bound.key);
+        if (value && (!cJSON_IsString(value) || !value->valuestring ||
+                      std::strlen(value->valuestring) >= bound.capacity)) return false;
+    }
+    for (const auto* key : flags) {
+        const auto* value = member(object, key);
+        if (value && !cJSON_IsBool(value)) return false;
+    }
+    return true;
+}
+template<class Check> bool valid_array(const cJSON* root, const char* key, size_t capacity, Check check) {
+    const auto* array = member(root, key);
+    if (!array) return true;
+    if (!cJSON_IsArray(array) || cJSON_GetArraySize(array) > static_cast<int>(capacity)) return false;
+    const cJSON* item;
+    cJSON_ArrayForEach(item, array) if (!check(item)) return false;
+    return true;
+}
+bool valid_day(const cJSON* item) {
+    return valid_fields(item, {{"day", 0, 2100366}, {"seconds", 0, 0xffffffffLL}, {"cycles", 0, 65535}});
+}
+bool unique_ids(const cJSON* root, const char* key) {
+    bool used[256]{};
+    const cJSON* item;
+    cJSON_ArrayForEach(item, member(root, key)) {
+        const int64_t id = read_integer(item, "id", 0);
+        if (id == 0) continue;
+        if (id < 0 || id > 255 || used[id]) return false;
+        used[id] = true;
+    }
+    return true;
+}
+bool valid_import(const cJSON* root) {
+    constexpr int64_t last = 4102444800LL;
+    if (!valid_fields(root, {{"schema", 2, 3}})) return false;
+    const auto* semester = member(root, "semester");
+    if (semester && !valid_fields(semester, {{"start", 0, last}, {"end", 0, last}, {"weeks", 1, 32}})) return false;
+    const bool records =
+        valid_array(root, "courses", kMaxCourses, [](const cJSON* item) {
+            return valid_fields(item, {{"id", 0, 255}, {"weekday", 0, 6}, {"start_minute", 0, 1439},
+                {"end_minute", 1, 1440}, {"week_mask", 0, 0xffffffffLL}, {"parity", 0, 2}, {"remind_minutes", 0, 180}},
+                {{"name", 48}, {"room", 24}, {"teacher", 32}}, {"enabled"});
+        }) && valid_array(root, "tasks", kMaxTasks, [last](const cJSON* item) {
+            const auto* undo = member(item, "completion");
+            return valid_fields(item, {{"id", 0, 255}, {"due", 0, last}, {"reminder", 0, last},
+                {"type", 0, 3}, {"status", 0, 2}, {"priority", 0, 3}, {"repeat", 0, 4}},
+                {{"title", 64}, {"description", 128}, {"course", 48}}, {"reminder_fired"}) &&
+                (!undo || valid_fields(undo, {{"due", 0, last}, {"reminder", 0, last}, {"status", 0, 2}}, {},
+                    {"completed", "reminder_fired"}));
+        }) && valid_array(root, "alarms", kMaxAlarms, [last](const cJSON* item) {
+            return valid_fields(item, {{"id", 0, 255}, {"one_shot", 0, last}, {"minute", 0, 1439},
+                {"weekdays", 0, 127}, {"snooze", 0, 60}, {"type", 0, 2}}, {{"title", 48}},
+                {"enabled", "gradual", "fired_latch"});
+        }) && valid_array(root, "course_exceptions", kMaxCourseExceptions, [last](const cJSON* item) {
+            return valid_fields(item, {{"date", 0, last}, {"course_id", 0, 255}, {"weekday", 0, 6},
+                {"start_minute", 0, 1439}, {"end_minute", 0, 1440}, {"type", 0, 2}},
+                {{"course", 48}, {"room", 24}}, {"enabled"});
+        }) && valid_array(root, "calendar_rules", kMaxCalendarRules, [last](const cJSON* item) {
+            return valid_fields(item, {{"id", 0, 255}, {"type", 0, 1}, {"start_date", 1, last},
+                {"end_date", 1, last}, {"source_date", 0, last}});
+        }) && valid_array(root, "dorm_tools", kMaxDormItems, [last](const cJSON* item) {
+            return valid_fields(item, {{"due", 0, last}, {"type", 0, 6}, {"repeat", 0, 4}},
+                {{"title", 64}}, {"completed"});
+        });
+    if (!records || !unique_ids(root, "courses") || !unique_ids(root, "tasks") ||
+        !unique_ids(root, "alarms") || !unique_ids(root, "calendar_rules")) return false;
+    const auto* focus = member(root, "focus");
+    if (focus && (!valid_fields(focus, {{"work_minutes", 1, kMaxFocusWorkMinutes},
+        {"break_minutes", 1, kMaxFocusBreakMinutes}, {"today_seconds", 0, 0xffffffffLL}, {"cycles", 0, 65535},
+        {"remaining_seconds", 0, kMaxFocusWorkMinutes * 60}, {"status", 0, 3}, {"paused_phase", 0, 3},
+        {"task_id", 0, 255}, {"pending_task_id", 0, 255}, {"task_due", 0, last}, {"pending_task_due", 0, last}},
+        {{"subject", 48}}, {"awaiting_completion"}) ||
+        !valid_array(focus, "history", kFocusHistoryDays, valid_day) ||
+        !valid_array(focus, "subject_history", kMaxFocusSubjects, [](const cJSON* item) {
+            return valid_fields(item, {}, {{"subject", 48}}) &&
+                valid_array(item, "days", kFocusHistoryDays, valid_day);
+        }))) return false;
+    const auto* settings = member(root, "settings");
+    if (settings && !valid_fields(settings, {{"quiet_start", 0, 1439}, {"quiet_end", 0, 1439},
+        {"idle_timeout", 0, 65535}, {"sleep_timeout", 0, 65535}, {"volume", 0, 100}},
+        {{"device_name", 32}, {"wifi_ssid", 33}, {"wifi_password", 65}, {"web_password", 33}},
+        {"muted", "do_not_disturb", "softap"})) return false;
+    const auto* reader = member(root, "reader");
+    return !reader || valid_fields(reader, {{"offset", 0, 0xffffffffLL}}, {{"recent", 128}});
+}
+
 esp_err_t parse_state(const cJSON* root, PersistentState& state) {
-    if (!cJSON_IsObject(root) || read_integer(root, "schema", 0) != 2) return ESP_ERR_INVALID_VERSION;
+    const auto* schema_value = member(root, "schema");
+    if (!cJSON_IsObject(root) || !cJSON_IsNumber(schema_value) ||
+        (schema_value->valuedouble != 2 && schema_value->valuedouble != 3)) return ESP_ERR_INVALID_VERSION;
+    const int64_t schema = static_cast<int64_t>(schema_value->valuedouble);
+    if (!valid_import(root)) return ESP_ERR_INVALID_ARG;
     const cJSON* semester = member(root, "semester");
     if (cJSON_IsObject(semester)) {
         state.semester.start_epoch = read_integer(semester, "start", state.semester.start_epoch);
@@ -269,6 +426,7 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
 
     const cJSON* courses = member(root, "courses");
     if (cJSON_IsArray(courses)) {
+        if (cJSON_GetArraySize(courses) > static_cast<int>(kMaxCourses)) return ESP_ERR_INVALID_SIZE;
         state.course_count = 0;
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, courses) {
@@ -291,6 +449,7 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
 
     const cJSON* exceptions = member(root, "course_exceptions");
     if (cJSON_IsArray(exceptions)) {
+        if (cJSON_GetArraySize(exceptions) > static_cast<int>(kMaxCourseExceptions)) return ESP_ERR_INVALID_SIZE;
         state.course_exception_count = 0;
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, exceptions) {
@@ -311,12 +470,18 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
 
     const cJSON* tasks = member(root, "tasks");
     if (cJSON_IsArray(tasks)) {
+        if (cJSON_GetArraySize(tasks) > static_cast<int>(kMaxTasks)) return ESP_ERR_INVALID_SIZE;
         state.task_count = 0;
+        std::memset(state.task_completions, 0, sizeof(state.task_completions));
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, tasks) {
             if (state.task_count >= kMaxTasks || !cJSON_IsObject(item)) break;
             TaskItem& task = state.tasks[state.task_count++];
             task = {};
+            task.id = read_integer(item, "id", 0);
+            // JSON v3 carries the reminder latch explicitly; it is not a
+            // legacy record requiring the model's metadata migration reset.
+            task.metadata_version = schema == 3 ? 1 : 0;
             read_text(item, "title", task.title, sizeof(task.title));
             read_text(item, "description", task.description, sizeof(task.description));
             read_text(item, "course", task.course, sizeof(task.course));
@@ -327,17 +492,31 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             task.priority = read_integer(item, "priority", 0);
             task.repeat = static_cast<RepeatRule>(read_integer(item, "repeat", 0));
             task.completed = task.status == TaskStatus::kCompleted;
+            task.reminder_fired = read_bool(item, "reminder_fired", 0);
+            const cJSON* undo = member(item, "completion");
+            if (cJSON_IsObject(undo) && task.id != 0) {
+                TaskCompletion& previous = state.task_completions[state.task_count - 1];
+                previous.task_id = task.id;
+                previous.valid = 1;
+                previous.due_epoch = read_integer(undo, "due", 0);
+                previous.reminder_epoch = read_integer(undo, "reminder", 0);
+                previous.status = static_cast<TaskStatus>(read_integer(undo, "status", 0));
+                previous.completed = read_bool(undo, "completed", 0);
+                previous.reminder_fired = read_bool(undo, "reminder_fired", 0);
+            }
         }
     }
 
     const cJSON* alarms = member(root, "alarms");
     if (cJSON_IsArray(alarms)) {
+        if (cJSON_GetArraySize(alarms) > static_cast<int>(kMaxAlarms)) return ESP_ERR_INVALID_SIZE;
         state.alarm_count = 0;
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, alarms) {
             if (state.alarm_count >= kMaxAlarms || !cJSON_IsObject(item)) break;
             AlarmItem& alarm = state.alarms[state.alarm_count++];
             alarm = {};
+            alarm.id = read_integer(item, "id", 0);
             read_text(item, "title", alarm.title, sizeof(alarm.title));
             alarm.one_shot_epoch = read_integer(item, "one_shot", 0);
             alarm.minute_of_day = read_integer(item, "minute", 0);
@@ -346,6 +525,7 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             alarm.type = static_cast<AlarmType>(read_integer(item, "type", 0));
             alarm.enabled = read_bool(item, "enabled", 1);
             alarm.gradual_volume = read_bool(item, "gradual", 1);
+            alarm.fired_latch = read_bool(item, "fired_latch", 0);
             // Reject out-of-range records here rather than letting them reach
             // the model's validate(): the import body is caller-supplied, and
             // Model::replace would only report a generic invalid-argument.
@@ -362,8 +542,15 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
         state.focus.break_minutes = read_integer(focus, "break_minutes", state.focus.break_minutes);
         state.focus.today_focus_seconds = read_integer(focus, "today_seconds", 0);
         state.focus.completed_cycles = read_integer(focus, "cycles", 0);
-        state.focus.status = FocusStatus::kIdle;
-        state.focus.remaining_seconds = static_cast<uint32_t>(state.focus.work_minutes) * 60U;
+        state.focus.status = static_cast<FocusStatus>(schema == 3 ? read_integer(focus, "status", 0) : 0);
+        state.focus.paused_phase = static_cast<FocusStatus>(read_integer(focus, "paused_phase", 1));
+        state.focus.remaining_seconds = schema == 3 ? read_integer(focus, "remaining_seconds", state.focus.work_minutes * 60U)
+                                                    : state.focus.work_minutes * 60U;
+        state.focus.task_id = read_integer(focus, "task_id", 0);
+        state.focus.task_due_epoch = read_integer(focus, "task_due", 0);
+        state.focus.pending_task_id = read_integer(focus, "pending_task_id", 0);
+        state.focus.pending_task_due_epoch = read_integer(focus, "pending_task_due", 0);
+        (void)pause_restored_focus(state.focus);
         const cJSON* history = member(focus, "history");
         if (cJSON_IsArray(history)) {
             size_t index = 0;
@@ -377,10 +564,53 @@ esp_err_t parse_state(const cJSON* root, PersistentState& state) {
             }
             while (index < kFocusHistoryDays) state.focus.history[index++] = {};
         }
+        const cJSON* subjects = member(focus, "subject_history");
+        if (cJSON_IsArray(subjects)) {
+            if (cJSON_GetArraySize(subjects) > static_cast<int>(kMaxFocusSubjects)) return ESP_ERR_INVALID_SIZE;
+            state.subject_focus_count = 0;
+            std::memset(state.subject_focus, 0, sizeof(state.subject_focus));
+            const cJSON* item;
+            cJSON_ArrayForEach(item, subjects) {
+                if (!cJSON_IsObject(item)) return ESP_ERR_INVALID_ARG;
+                FocusSubjectStats& stats = state.subject_focus[state.subject_focus_count++];
+                read_text(item, "subject", stats.subject, sizeof(stats.subject));
+                const cJSON* days = member(item, "days");
+                if (!cJSON_IsArray(days) || cJSON_GetArraySize(days) > static_cast<int>(kFocusHistoryDays)) return ESP_ERR_INVALID_ARG;
+                size_t index = 0;
+                const cJSON* day;
+                cJSON_ArrayForEach(day, days) {
+                    stats.history[index].day_key = read_integer(day, "day", 0);
+                    stats.history[index].focus_seconds = read_integer(day, "seconds", 0);
+                    stats.history[index].completed_cycles = read_integer(day, "cycles", 0);
+                    ++index;
+                }
+            }
+        } else if (schema == 2) {
+            state.subject_focus_count = 0;
+            std::memset(state.subject_focus, 0, sizeof(state.subject_focus));
+        }
+    }
+
+    const cJSON* rules = member(root, "calendar_rules");
+    if (cJSON_IsArray(rules)) {
+        if (cJSON_GetArraySize(rules) > static_cast<int>(kMaxCalendarRules)) return ESP_ERR_INVALID_SIZE;
+        state.calendar_rule_count = 0;
+        const cJSON* item;
+        cJSON_ArrayForEach(item, rules) {
+            if (!cJSON_IsObject(item)) return ESP_ERR_INVALID_ARG;
+            CalendarRule& rule = state.calendar_rules[state.calendar_rule_count++];
+            rule = {};
+            rule.id = read_integer(item, "id", 0);
+            rule.type = static_cast<CalendarRuleType>(read_integer(item, "type", 0));
+            rule.start_date = read_integer(item, "start_date", 0);
+            rule.end_date = read_integer(item, "end_date", 0);
+            rule.source_date = read_integer(item, "source_date", 0);
+        }
     }
 
     const cJSON* tools = member(root, "dorm_tools");
     if (cJSON_IsArray(tools)) {
+        if (cJSON_GetArraySize(tools) > static_cast<int>(kMaxDormItems)) return ESP_ERR_INVALID_SIZE;
         state.dorm_item_count = 0;
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, tools) {
@@ -513,11 +743,11 @@ esp_err_t import_json(const char* json, size_t length) {
     const esp_err_t lock_result = model.lock();
     if (lock_result != ESP_OK) { std::free(candidate); cJSON_Delete(root); return lock_result; }
     *candidate = model.state();
-    model.unlock();
     const esp_err_t parse_result = parse_state(root, *candidate);
     cJSON_Delete(root);
-    if (parse_result != ESP_OK) { std::free(candidate); return parse_result; }
+    if (parse_result != ESP_OK) { model.unlock(); std::free(candidate); return parse_result; }
     const esp_err_t result = model.replace(*candidate);
+    model.unlock();
     std::free(candidate);
     return result;
 }

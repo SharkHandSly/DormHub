@@ -1,4 +1,5 @@
 #include "dormhub/web.hpp"
+#include "dormhub/management.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -12,6 +13,7 @@
 
 #include "cJSON.h"
 #include "dormhub/board.hpp"
+#include "dormhub/academic.hpp"
 #include "dormhub/audio.hpp"
 #include "dormhub/daily.hpp"
 #include "dormhub/event.hpp"
@@ -29,8 +31,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-extern const uint8_t web_index_start[] asm("_binary_index_html_start");
-extern const uint8_t web_index_end[] asm("_binary_index_html_end");
+extern const uint8_t web_index_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t web_index_end[] asm("_binary_index_html_gz_end");
 
 namespace dormhub::web {
 namespace {
@@ -43,8 +45,6 @@ char s_ssid[33]{};
 bool s_running;
 std::atomic_bool s_station_connected{false};
 std::atomic_bool s_playback_task{false};
-uint8_t s_failed_auth_attempts;
-int64_t s_auth_block_until_us;
 
 struct PlaybackRequest { char name[96]; bool mp3; };
 
@@ -101,39 +101,23 @@ bool request_from_softap(httpd_req_t* request) {
     return address_is_softap(reinterpret_cast<const sockaddr*>(&local));
 }
 
-bool password_equal(const char* supplied, const char* expected) {
-    uint8_t difference = static_cast<uint8_t>(std::strlen(supplied) ^ std::strlen(expected));
-    for (size_t i = 0; i < sizeof(DeviceSettings::web_password); ++i) {
-        difference |= static_cast<uint8_t>(supplied[i] ^ expected[i]);
-        if (supplied[i] == '\0' && expected[i] == '\0') break;
-    }
-    return difference == 0;
-}
-
-bool authorized(httpd_req_t* request) {
-    if (!request_from_softap(request) || esp_timer_get_time() < s_auth_block_until_us) return false;
-    size_t length = httpd_req_get_hdr_value_len(request, "X-DormHub-Password");
-    if (length == 0 || length >= 64) return false;
-    char password[64]{};
-    if (httpd_req_get_hdr_value_str(request, "X-DormHub-Password", password,
-                                    sizeof(password)) != ESP_OK) return false;
-    Model& model = Model::instance();
-    if (model.lock() != ESP_OK) return false;
-    const bool valid = password_equal(password, model.state().settings.web_password);
-    model.unlock();
-    if (valid) {
-        s_failed_auth_attempts = 0;
-        s_auth_block_until_us = 0;
-    } else if (++s_failed_auth_attempts >= 5) {
-        s_failed_auth_attempts = 0;
-        s_auth_block_until_us = esp_timer_get_time() + 30LL * 1000000LL;
-    }
-    return valid;
+bool allowed_request(httpd_req_t* request) {
+    if (!request_from_softap(request)) return false;
+    // With passwordless local management, a page on another site must not be
+    // able to submit changes through the browser of a connected hotspot user.
+    if (request->method != HTTP_POST) return true;
+    const size_t length = httpd_req_get_hdr_value_len(request, "Origin");
+    if (length == 0) return true;  // non-browser clients
+    char origin[64]{};
+    if (length >= sizeof(origin) || httpd_req_get_hdr_value_str(request, "Origin", origin,
+                                                               sizeof(origin)) != ESP_OK) return false;
+    return std::strcmp(origin, "http://192.168.4.1") == 0 ||
+           std::strcmp(origin, "http://192.168.4.1:80") == 0;
 }
 
 esp_err_t reject_unauthorized(httpd_req_t* request) {
-    httpd_resp_set_status(request, "401 Unauthorized");
-    return httpd_resp_sendstr(request, "管理密码错误");
+    httpd_resp_set_status(request, "403 Forbidden");
+    return httpd_resp_sendstr(request, "请连接设备热点并从管理页面操作");
 }
 
 esp_err_t index_handler(httpd_req_t* request) {
@@ -142,12 +126,13 @@ esp_err_t index_handler(httpd_req_t* request) {
         return httpd_resp_sendstr(request, "管理页面仅允许从设备热点访问");
     }
     httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Content-Encoding", "gzip");
     return httpd_resp_send(request, reinterpret_cast<const char*>(web_index_start),
                            web_index_end - web_index_start);
 }
 
 esp_err_t state_handler(httpd_req_t* request) {
-    if (!authorized(request)) return reject_unauthorized(request);
+    if (!allowed_request(request)) return reject_unauthorized(request);
     char* json = nullptr;
     const esp_err_t result = storage::export_json(&json);
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -159,7 +144,7 @@ esp_err_t state_handler(httpd_req_t* request) {
 }
 
 esp_err_t audio_list_handler(httpd_req_t* request) {
-    if (!authorized(request)) return reject_unauthorized(request);
+    if (!allowed_request(request)) return reject_unauthorized(request);
     storage::AudioEntry entries[32]{};
     const size_t count = storage::list_audio_files(entries, std::size(entries));
     cJSON* root = cJSON_CreateArray();
@@ -181,7 +166,7 @@ esp_err_t audio_list_handler(httpd_req_t* request) {
 }
 
 esp_err_t daily_handler(httpd_req_t* request) {
-    if (!authorized(request)) return reject_unauthorized(request);
+    if (!allowed_request(request)) return reject_unauthorized(request);
     char* json = nullptr;
     const esp_err_t result = daily::export_json(&json);
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -208,8 +193,113 @@ esp_err_t receive_body(httpd_req_t* request, char* buffer, size_t capacity, size
     return ESP_OK;
 }
 
+esp_err_t manage_handler(httpd_req_t* request) {
+    if (!allowed_request(request)) return reject_unauthorized(request);
+    char* buffer = static_cast<char*>(std::malloc(kMaxImportBytes));
+    if (buffer == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    size_t length = 0;
+    char message[128]{};
+    esp_err_t result = receive_body(request, buffer, kMaxImportBytes, &length);
+    if (result == ESP_OK) result = apply_management_json(buffer, length, message, sizeof(message));
+    else std::snprintf(message, sizeof(message), "请求过大或连接中断");
+    std::free(buffer);
+    if (result != ESP_OK) {
+        if (result == ESP_ERR_INVALID_STATE) {
+            httpd_resp_set_status(request, "409 Conflict");
+            return httpd_resp_sendstr(request, message);
+        }
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, message);
+    }
+    (void)storage::sync_model_files();
+    Event event{};
+    event.type = EventType::kStorageChanged;
+    event.source = EventSource::kStorage;
+    event.timestamp_us = esp_timer_get_time();
+    (void)EventBus::instance().publish(event, 0);
+    httpd_resp_set_type(request, "application/json");
+    return httpd_resp_sendstr(request, "{\"ok\":true}");
+}
+
+cJSON* occurrence_json(const academic::CourseOccurrence& item, time_t now) {
+    cJSON* value = cJSON_CreateObject();
+    if (value == nullptr) return nullptr;
+    cJSON_AddNumberToObject(value, "id", item.course.id);
+    cJSON_AddStringToObject(value, "name", item.course.name);
+    cJSON_AddStringToObject(value, "room", item.course.room);
+    cJSON_AddStringToObject(value, "teacher", item.course.teacher);
+    cJSON_AddNumberToObject(value, "start_minute", item.course.start_minute);
+    cJSON_AddNumberToObject(value, "end_minute", item.course.end_minute);
+    cJSON_AddNumberToObject(value, "start", item.start_epoch);
+    cJSON_AddNumberToObject(value, "end", item.end_epoch);
+    cJSON_AddBoolToObject(value, "current", item.start_epoch <= now && now < item.end_epoch);
+    cJSON_AddBoolToObject(value, "changed", item.temporary_change);
+    return value;
+}
+
+esp_err_t timetable_handler(httpd_req_t* request) {
+    if (!allowed_request(request)) return reject_unauthorized(request);
+    time_t now = 0;
+    time(&now);
+    std::tm local{};
+    localtime_r(&now, &local);
+    local.tm_hour = 0; local.tm_min = 0; local.tm_sec = 0; local.tm_isdst = 0;
+    char query[64]{};
+    char requested[16]{};
+    if (httpd_req_get_url_query_len(request) > 0) {
+        if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
+            httpd_query_key_value(query, "date", requested, sizeof(requested)) != ESP_OK)
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期无效");
+        int year = 0, month = 0, day = 0;
+        char extra = 0;
+        if (std::sscanf(requested, "%4d-%2d-%2d%c", &year, &month, &day, &extra) != 3 ||
+            year < 2020 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31)
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期无效");
+        local.tm_year = year - 1900; local.tm_mon = month - 1; local.tm_mday = day;
+    }
+    const time_t date = mktime(&local);
+    char actual[16]{};
+    strftime(actual, sizeof(actual), "%Y-%m-%d", &local);
+    if (requested[0] && std::strcmp(actual, requested) != 0)
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期无效");
+    auto* entries = static_cast<academic::CourseOccurrence*>(
+        std::malloc(sizeof(academic::CourseOccurrence) * academic::kMaxDayCourses));
+    if (entries == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) { std::free(entries); return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足"); }
+    cJSON_AddStringToObject(root, "date", actual);
+    Model& model = Model::instance();
+    if (model.lock() != ESP_OK) {
+        std::free(entries); cJSON_Delete(root);
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "设备忙");
+    }
+    cJSON_AddNumberToObject(root, "week", model.semester_week(date));
+    cJSON* courses = cJSON_AddArrayToObject(root, "courses");
+    const size_t count = academic::day_courses(model.state(), date, entries, academic::kMaxDayCourses);
+    bool current = false;
+    for (size_t i = 0; i < count; ++i) {
+        cJSON_AddItemToArray(courses, occurrence_json(entries[i], now));
+        if (!current && entries[i].start_epoch <= now && now < entries[i].end_epoch) {
+            cJSON_AddItemToObject(root, "current", occurrence_json(entries[i], now));
+            current = true;
+        }
+    }
+    if (!current) cJSON_AddNullToObject(root, "current");
+    cJSON* tomorrow = cJSON_AddArrayToObject(root, "tomorrow");
+    const size_t tomorrow_count = academic::day_courses(model.state(), date + 86400, entries, academic::kMaxDayCourses);
+    for (size_t i = 0; i < tomorrow_count; ++i) cJSON_AddItemToArray(tomorrow, occurrence_json(entries[i], now));
+    model.unlock();
+    std::free(entries);
+    char* json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    const esp_err_t result = httpd_resp_sendstr(request, json);
+    cJSON_free(json);
+    return result;
+}
+
 esp_err_t import_handler(httpd_req_t* request) {
-    if (!authorized(request)) return reject_unauthorized(request);
+    if (!allowed_request(request)) return reject_unauthorized(request);
     char* buffer = static_cast<char*>(std::malloc(kMaxImportBytes));
     if (buffer == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
     size_t length = 0;
@@ -228,7 +318,7 @@ esp_err_t import_handler(httpd_req_t* request) {
 }
 
 esp_err_t action_handler(httpd_req_t* request) {
-    if (!authorized(request)) return reject_unauthorized(request);
+    if (!allowed_request(request)) return reject_unauthorized(request);
     char buffer[384]{};
     size_t length = 0;
     const esp_err_t receive_result = receive_body(request, buffer, sizeof(buffer), &length);
@@ -311,7 +401,7 @@ esp_err_t action_handler(httpd_req_t* request) {
 esp_err_t start_http() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 10 * 1024;
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 10;
     ESP_RETURN_ON_ERROR(httpd_start(&s_server, &config), kTag, "HTTP server failed");
     const httpd_uri_t routes[]{
         {.uri = "/", .method = HTTP_GET, .handler = index_handler, .user_ctx = nullptr},
@@ -319,6 +409,8 @@ esp_err_t start_http() {
         {.uri = "/api/export", .method = HTTP_GET, .handler = state_handler, .user_ctx = nullptr},
         {.uri = "/api/audio", .method = HTTP_GET, .handler = audio_list_handler, .user_ctx = nullptr},
         {.uri = "/api/daily", .method = HTTP_GET, .handler = daily_handler, .user_ctx = nullptr},
+        {.uri = "/api/timetable", .method = HTTP_GET, .handler = timetable_handler, .user_ctx = nullptr},
+        {.uri = "/api/manage", .method = HTTP_POST, .handler = manage_handler, .user_ctx = nullptr},
         {.uri = "/api/import", .method = HTTP_POST, .handler = import_handler, .user_ctx = nullptr},
         {.uri = "/api/action", .method = HTTP_POST, .handler = action_handler, .user_ctx = nullptr},
     };
@@ -347,7 +439,7 @@ esp_err_t ensure_management_password() {
                   static_cast<unsigned long>(esp_random()));
     ESP_RETURN_ON_ERROR(model.set_settings(settings), kTag,
                         "initial management password save failed");
-    ESP_LOGW(kTag, "Generated a unique management password; read it on the device settings page");
+    ESP_LOGI(kTag, "Generated a unique hotspot password and SD update signing key");
     return ESP_OK;
 }
 

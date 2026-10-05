@@ -20,6 +20,14 @@ static void check_title(const char *text) {
     assert(lv_obj_get_style_text_font(label, LV_PART_MAIN) == &dormhub_zh_24);
 }
 
+static lv_obj_t *find_table(lv_obj_t *parent) {
+    if (lv_obj_check_type(parent, &lv_table_class)) return parent;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(parent); ++i) {
+        if (auto *found = find_table(lv_obj_get_child(parent, i))) return found;
+    }
+    return nullptr;
+}
+
 static unsigned char framebuffer[400 * 300 * 3];
 static unsigned char render_buffer[sizeof(framebuffer)];
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels) {
@@ -82,5 +90,44 @@ int main(int argc, char **argv) {
         std::snprintf(subject, sizeof(subject), "语文");
     assert(dormhub::ui::update(s) == ESP_OK);
     save(std::string(argv[1]) + "/ui-timetable.ppm");
+    s.course_is_current = s.course_valid = s.schedule_current_valid = true;
+    s.course_countdown_minutes = 18;
+    s.local_time.tm_hour = 7;
+    s.local_time.tm_min = 42;
+    s.local_time.tm_mday = 7;
+    s.local_time.tm_wday = 1;
+    s.course_start_minute = 440;
+    s.course_end_minute = 480;
+    s.schedule_current_row = 1;
+    s.schedule_current_day = 0;
+    std::snprintf(s.course_name, sizeof(s.course_name), "当前语文课");
+    assert(dormhub::ui::update(s) == ESP_OK);
+    save(std::string(argv[1]) + "/ui-timetable-current.ppm");
+    lv_obj_t *table = find_table(lv_screen_active());
+    assert(table);
+    lv_obj_update_layout(table);
+    const int cell_x = lv_obj_get_x(table) + 62 + 43 + 3;
+    const int cell_y = lv_obj_get_y(table) + 16 * 2 + 3;
+    // The active cell fills black while an adjacent inactive cell stays white.
+    assert(framebuffer[(cell_y * 400 + cell_x) * 3] == 0);
+    const int day_width = (400 - 62 - 43) / dormhub::ui::kTimetableDays;
+    assert(framebuffer[(cell_y * 400 + cell_x + day_width) * 3] == 255);
+    s.page = dormhub::ui::Page::kHome;
+    assert(dormhub::ui::update(s) == ESP_OK);
+    check_title("正在上课");
+    save(std::string(argv[1]) + "/ui-current-course.ppm");
+    s.course_is_current = s.course_valid = false;
+    s.local_time.tm_hour = 22;
+    s.tomorrow_course_count = 4;
+    s.tomorrow_course_start_minute = 490;
+    std::snprintf(s.tomorrow_course_name, sizeof(s.tomorrow_course_name), "明日数学");
+    assert(dormhub::ui::update(s) == ESP_OK);
+    check_title("明日课程");
+    save(std::string(argv[1]) + "/ui-tomorrow.ppm");
+    s.focus_completion_pending = true;
+    std::snprintf(s.focus_task_title, sizeof(s.focus_task_title), "数学作业完成了吗");
+    assert(dormhub::ui::update(s) == ESP_OK);
+    check_title(s.focus_task_title);
+    save(std::string(argv[1]) + "/ui-focus-confirm.ppm");
     lv_deinit();
 }

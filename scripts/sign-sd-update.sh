@@ -12,10 +12,10 @@ if [[ ! -f "$firmware_path" ]]; then
     exit 2
 fi
 
-read -r -s -p "请输入设备设置页显示的管理密码: " rlcd_ota_password
+read -r -s -p "请输入设备设置页显示的热点密码: " rlcd_ota_password
 echo
 if [[ ${#rlcd_ota_password} -lt 12 ]]; then
-    echo "管理密码长度不足，拒绝签名。" >&2
+    echo "热点密码长度不足，拒绝签名。" >&2
     exit 2
 fi
 

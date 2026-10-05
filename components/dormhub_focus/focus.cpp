@@ -51,6 +51,10 @@ esp_err_t toggle() {
 }
 esp_err_t complete() { return Model::instance().complete_focus(); }
 esp_err_t abandon() { return Model::instance().stop_focus(); }
+esp_err_t start_task(uint8_t task_id, uint16_t work_minutes, uint16_t break_minutes) {
+    return Model::instance().start_task_focus(task_id, work_minutes, break_minutes);
+}
+esp_err_t confirm_task(bool completed) { return Model::instance().confirm_focus_task(completed); }
 
 bool tick(uint32_t elapsed_seconds, time_t now, const std::tm& local) {
     const int32_t day_key = (local.tm_year + 1900) * 1000 + local.tm_yday;

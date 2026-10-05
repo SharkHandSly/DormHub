@@ -110,6 +110,12 @@ public:
         setenv("TZ", "CST-8", 1);
         tzset();
         auto& model = dormhub::Model::instance();
+        day_courses_ = static_cast<dormhub::academic::CourseOccurrence*>(
+            heap_caps_calloc(dormhub::academic::kMaxDayCourses,
+                             sizeof(dormhub::academic::CourseOccurrence),
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        ESP_RETURN_ON_FALSE(day_courses_ != nullptr, ESP_ERR_NO_MEM, kTag,
+                            "timetable buffer allocation failed");
         ESP_RETURN_ON_ERROR(dormhub::board::initialize(), kTag, "board init failed");
         const esp_err_t storage_result = dormhub::storage::initialize();
         if (storage_result != ESP_OK) {
@@ -370,15 +376,21 @@ private:
             auto& model = dormhub::Model::instance();
             if (model.lock() == ESP_OK) {
                 if (event.type == dormhub::EventType::kCourseReminder) {
-                    for (uint8_t i = 0; i < model.state().course_count; ++i) {
-                        const auto& course = model.state().courses[i];
-                        if (course.id != event.flags) continue;
+                    time_t reminder_now = 0;
+                    time(&reminder_now);
+                    std::tm reminder_local{};
+                    localtime_r(&reminder_now, &reminder_local);
+                    auto occurrence = dormhub::academic::next_course(reminder_now, reminder_local);
+                    if (!occurrence.valid || occurrence.course.id != event.flags) {
+                        occurrence = dormhub::academic::current_course(reminder_now, reminder_local);
+                    }
+                    if (occurrence.valid && occurrence.course.id == event.flags) {
+                        const auto& course = occurrence.course;
                         strlcpy(state_.reminder_title, course.name,
                                 sizeof(state_.reminder_title));
                         std::snprintf(state_.reminder_detail, sizeof(state_.reminder_detail),
                                       "%02u:%02u 开始  单击关闭", course.start_minute / 60,
                                       course.start_minute % 60);
-                        break;
                     }
                 } else if (event.flags < model.state().task_count) {
                     const auto& task = model.state().tasks[event.flags];
@@ -522,9 +534,27 @@ private:
             dirty_ = true;
             return;
         }
+        if (state_.focus_completion_pending &&
+            (action == dormhub::board::InputAction::kPrimary ||
+             action == dormhub::board::InputAction::kNext)) {
+            (void)model.confirm_focus_task(action == dormhub::board::InputAction::kPrimary);
+            state_.page = dormhub::ui::Page::kFocus;
+            dirty_ = true;
+            return;
+        }
         if (action == dormhub::board::InputAction::kPrimary) {
             if (state_.page == dormhub::ui::Page::kTasks) {
-                (void)model.toggle_next_task();
+                uint8_t task_id = 0;
+                if (model.lock() == ESP_OK) {
+                    const int index = model.next_task_index();
+                    if (index >= 0) task_id = model.state().tasks[index].id;
+                    model.unlock();
+                }
+                if (task_id != 0) {
+                    const esp_err_t result = model.start_task_focus(task_id);
+                    if (result != ESP_OK) ESP_LOGW(kTag, "task focus start: %s", esp_err_to_name(result));
+                    state_.page = dormhub::ui::Page::kFocus;
+                }
             } else if (state_.page == dormhub::ui::Page::kTools) {
                 time_t now = 0;
                 time(&now);
@@ -533,13 +563,15 @@ private:
                 (void)dormhub::focus::toggle();
             } else if (state_.page == dormhub::ui::Page::kTimetable) {
                 if (model.lock() == ESP_OK) {
-                    const uint8_t count = model.state().course_count;
+                    const uint16_t count = state_.schedule_count;
                     if (schedule_overview_ && count > 0) {
                         schedule_overview_ = false;
-                        selected_course_ = 0;
+                        selected_course_ = state_.schedule_default_position;
+                        schedule_detail_steps_ = 1;
                     } else if (!schedule_overview_ && count > 0 &&
-                               selected_course_ + 1U < count) {
-                        ++selected_course_;
+                               schedule_detail_steps_ < count) {
+                        selected_course_ = (selected_course_ + 1U) % count;
+                        ++schedule_detail_steps_;
                     } else {
                         schedule_overview_ = true;
                         selected_course_ = 0;
@@ -587,58 +619,112 @@ private:
         const auto& persistent = model.state();
         const time_t now = tm_to_epoch(state_.local_time);
         state_.semester_week = model.semester_week(now);
-        const dormhub::academic::CourseOccurrence next =
+        const auto current = dormhub::academic::current_course(now, state_.local_time);
+        const auto next = current.valid ? current :
             dormhub::academic::next_course(now, state_.local_time);
         state_.course_valid = next.valid;
+        state_.course_is_current = current.valid;
         if (next.valid) {
             const auto& course = next.course;
             std::snprintf(state_.course_name, sizeof(state_.course_name), "%s", course.name);
             std::snprintf(state_.course_room, sizeof(state_.course_room), "%s", course.room);
             state_.course_start_minute = course.start_minute;
             state_.course_end_minute = course.end_minute;
-            state_.course_countdown_minutes = std::max<int32_t>(0, next.minutes_until);
+            state_.course_countdown_minutes = current.valid
+                ? static_cast<int32_t>((current.end_epoch - now + 59) / 60)
+                : std::max<int32_t>(0, next.minutes_until);
         } else {
             state_.course_name[0] = '\0';
             state_.course_room[0] = '\0';
             state_.course_countdown_minutes = 0;
         }
-        state_.schedule_count = persistent.course_count;
+        auto date = state_.local_time;
+        date.tm_hour = date.tm_min = date.tm_sec = 0;
+        const time_t today = tm_to_epoch(date);
+        const size_t tomorrow_count = dormhub::academic::day_courses(
+            persistent, today + 86400, day_courses_, dormhub::academic::kMaxDayCourses);
+        state_.tomorrow_course_count = static_cast<uint16_t>(tomorrow_count);
+        state_.tomorrow_course_name[0] = '\0';
+        if (tomorrow_count > 0) {
+            const auto& first = day_courses_[0].course;
+            std::snprintf(state_.tomorrow_course_name, sizeof(state_.tomorrow_course_name),
+                          "%s", first.name);
+            state_.tomorrow_course_start_minute = first.start_minute;
+        }
+        const time_t monday = today - ((date.tm_wday + 6) % 7) * 86400;
+        state_.schedule_count = 0;
+        state_.schedule_default_position = 0;
+        bool default_course_selected = false;
         state_.schedule_overview_mode = schedule_overview_;
+        state_.schedule_current_valid = false;
+        state_.schedule_extra_count = 0;
+        dormhub::academic::CourseOccurrence first_course{};
         std::memset(state_.schedule_subjects, 0, sizeof(state_.schedule_subjects));
-        for (uint8_t display_day = 0; display_day < dormhub::ui::kTimetableDays;
-             ++display_day) {
-            const uint8_t weekday = display_day + 1;
-            uint8_t indices[dormhub::kMaxCourses]{};
-            uint8_t count = 0;
-            for (uint8_t i = 0; i < persistent.course_count; ++i) {
-                if (persistent.courses[i].enabled != 0 &&
-                    persistent.courses[i].weekday == weekday) indices[count++] = i;
+        for (uint8_t display_day = 0; display_day < 7; ++display_day) {
+            const time_t actual_date = monday + display_day * 86400;
+            std::tm day_local{};
+            localtime_r(&actual_date, &day_local);
+            const size_t count = dormhub::academic::day_courses(
+                persistent, actual_date, day_courses_, dormhub::academic::kMaxDayCourses);
+            if (display_day < dormhub::ui::kTimetableDays) {
+                constexpr const char* day_names[]{"一", "二", "三", "四", "五", "六", "日"};
+                std::snprintf(state_.schedule_day_labels[display_day],
+                              sizeof(state_.schedule_day_labels[display_day]), "%d/%d%s",
+                              day_local.tm_mon + 1, day_local.tm_mday, day_names[display_day]);
             }
-            std::sort(indices, indices + count, [&persistent](uint8_t left, uint8_t right) {
-                return persistent.courses[left].start_minute <
-                       persistent.courses[right].start_minute;
-            });
-            const uint8_t visible =
-                std::min<uint8_t>(count, dormhub::ui::kTimetableSubjectRows);
-            for (uint8_t i = 0; i < visible; ++i) {
-                const auto& course = persistent.courses[indices[i]];
-                utf8_prefix(course.name, state_.schedule_subjects[i][display_day],
-                            sizeof(state_.schedule_subjects[i][display_day]), 4);
+            for (size_t i = 0; i < count; ++i) {
+                const auto& occurrence = day_courses_[i];
+                const auto& course = occurrence.course;
+                if (!first_course.valid) first_course = occurrence;
+                if (!default_course_selected &&
+                    ((current.valid && occurrence.start_epoch == current.start_epoch &&
+                      occurrence.end_epoch == current.end_epoch && course.id == current.course.id) ||
+                     occurrence.start_epoch >= now)) {
+                    state_.schedule_default_position = state_.schedule_count + i;
+                    default_course_selected = true;
+                }
+                const int slot = dormhub::ui::timetable_slot(course.start_minute, course.end_minute);
+                if (slot >= 0 && display_day < dormhub::ui::kTimetableDays) {
+                    auto& cell = state_.schedule_subjects[slot][display_day];
+                    if (cell[0] == '\0') utf8_prefix(course.name, cell, sizeof(cell), 4);
+                    else { std::snprintf(cell, sizeof(cell), "多门详看"); ++state_.schedule_extra_count; }
+                    if (current.valid && occurrence.start_epoch == current.start_epoch &&
+                        occurrence.end_epoch == current.end_epoch && course.id == current.course.id) {
+                        state_.schedule_current_valid = true;
+                        state_.schedule_current_row = slot;
+                        state_.schedule_current_day = display_day;
+                    }
+                } else ++state_.schedule_extra_count;
+                if (state_.schedule_count + i == selected_course_) {
+                    std::snprintf(state_.schedule_name, sizeof(state_.schedule_name), "%s", course.name);
+                    std::snprintf(state_.schedule_room, sizeof(state_.schedule_room), "%s", course.room);
+                    state_.schedule_start_minute = course.start_minute;
+                    state_.schedule_end_minute = course.end_minute;
+                    state_.schedule_weekday = course.weekday;
+                    state_.schedule_date = actual_date;
+                    state_.schedule_temporary_change = occurrence.temporary_change;
+                }
+            }
+            state_.schedule_count += static_cast<uint16_t>(count);
+        }
+        if (selected_course_ >= state_.schedule_count) {
+            selected_course_ = 0;
+            if (first_course.valid) {
+                const auto& course = first_course.course;
+                std::snprintf(state_.schedule_name, sizeof(state_.schedule_name), "%s", course.name);
+                std::snprintf(state_.schedule_room, sizeof(state_.schedule_room), "%s", course.room);
+                state_.schedule_start_minute = course.start_minute;
+                state_.schedule_end_minute = course.end_minute;
+                state_.schedule_weekday = course.weekday;
+                state_.schedule_date = first_course.start_epoch - course.start_minute * 60;
+                state_.schedule_temporary_change = first_course.temporary_change;
             }
         }
-        if (persistent.course_count > 0) {
-            selected_course_ = static_cast<uint8_t>(selected_course_ % persistent.course_count);
-            const auto& course = persistent.courses[selected_course_];
-            std::snprintf(state_.schedule_name, sizeof(state_.schedule_name), "%s", course.name);
-            std::snprintf(state_.schedule_room, sizeof(state_.schedule_room), "%s", course.room);
-            state_.schedule_start_minute = course.start_minute;
-            state_.schedule_end_minute = course.end_minute;
-            state_.schedule_weekday = course.weekday;
-            state_.schedule_position = selected_course_;
-        }
+        state_.schedule_position = selected_course_;
         state_.open_tasks = 0;
         for (uint8_t i = 0; i < persistent.task_count; ++i) {
-            if (persistent.tasks[i].completed == 0) ++state_.open_tasks;
+            if (persistent.tasks[i].status == dormhub::TaskStatus::kOpen &&
+                persistent.tasks[i].completed == 0) ++state_.open_tasks;
         }
         const int task_index = model.next_task_index();
         if (task_index >= 0) {
@@ -688,6 +774,13 @@ private:
         state_.focus_status = static_cast<uint8_t>(persistent.focus.status);
         std::snprintf(state_.focus_subject, sizeof(state_.focus_subject), "%s",
                       persistent.focus.subject);
+        state_.focus_completion_pending = persistent.focus.pending_task_id != 0;
+        state_.focus_task_title[0] = '\0';
+        const int focus_task = model.task_index_by_id(persistent.focus.pending_task_id);
+        if (focus_task >= 0) {
+            std::snprintf(state_.focus_task_title, sizeof(state_.focus_task_title), "%s",
+                          persistent.tasks[focus_task].title);
+        }
         state_.open_dorm_items = 0;
         state_.dorm_title[0] = '\0';
         for (uint8_t i = 0; i < persistent.dorm_item_count; ++i) {
@@ -750,8 +843,10 @@ private:
     dormhub::ui::DashboardState state_{};
     bool dirty_{true};
     int last_ui_minute_{-1};
-    uint8_t selected_course_{0};
+    uint16_t selected_course_{0};
+    uint16_t schedule_detail_steps_{0};
     bool schedule_overview_{true};
+    dormhub::academic::CourseOccurrence* day_courses_{nullptr};
 };
 
 }  // namespace

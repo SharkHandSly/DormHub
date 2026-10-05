@@ -7,8 +7,22 @@
 
 namespace dormhub::ui {
 
-constexpr uint8_t kTimetableSubjectRows = 11;
-constexpr uint8_t kTimetableDays = 6;
+constexpr uint8_t kTimetableSubjectRows = 16;
+constexpr uint8_t kTimetableDays = 7;
+struct TimetableSlot { uint16_t start_minute; uint16_t end_minute; };
+constexpr TimetableSlot kTimetableSlots[kTimetableSubjectRows]{
+    {420, 440}, {440, 480}, {490, 530}, {540, 585},
+    {585, 620}, {620, 665}, {675, 720}, {720, 870},
+    {870, 880}, {880, 925}, {940, 985}, {995, 1040},
+    {1040, 1065}, {1065, 1110}, {1110, 1165}, {1165, 1350},
+};
+constexpr int timetable_slot(uint16_t start_minute, uint16_t end_minute) {
+    for (uint8_t row = 0; row < kTimetableSubjectRows; ++row) {
+        if (kTimetableSlots[row].start_minute == start_minute &&
+            kTimetableSlots[row].end_minute == end_minute) return row;
+    }
+    return -1; // Arbitrary imported times remain in the dated detail list.
+}
 
 enum class Page : uint8_t {
     kHome,
@@ -46,14 +60,26 @@ struct DashboardState {
     uint16_t course_end_minute;
     int32_t course_countdown_minutes;
     bool course_valid;
+    bool course_is_current;
+    char tomorrow_course_name[48];
+    uint16_t tomorrow_course_start_minute;
+    uint16_t tomorrow_course_count;
     char schedule_name[48];
     char schedule_room[24];
     uint16_t schedule_start_minute;
     uint16_t schedule_end_minute;
     uint8_t schedule_weekday;
-    uint8_t schedule_position;
-    uint8_t schedule_count;
+    uint16_t schedule_position;
+    uint16_t schedule_count;
+    uint16_t schedule_default_position;
+    int64_t schedule_date;
+    bool schedule_temporary_change;
+    char schedule_day_labels[kTimetableDays][20];
     char schedule_subjects[kTimetableSubjectRows][kTimetableDays][16];
+    uint16_t schedule_extra_count;
+    bool schedule_current_valid;
+    uint8_t schedule_current_row;
+    uint8_t schedule_current_day;
     bool schedule_overview_mode;
     char task_title[64];
     char task_type[16];
@@ -70,6 +96,8 @@ struct DashboardState {
     uint16_t focus_cycles;
     uint8_t focus_status;
     char focus_subject[48];
+    bool focus_completion_pending;
+    char focus_task_title[64];
     char dorm_title[64];
     uint8_t open_dorm_items;
     char daily_quote[192];

@@ -4,59 +4,557 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DormHub 管理</title>
 <style>
-:root{color-scheme:light;--ink:#101010;--paper:#f7f7f2;--line:#c9c9bf;--accent:#174d3b}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
-header{position:sticky;top:0;background:#fff;border-bottom:2px solid var(--ink);padding:12px 4vw;display:flex;gap:16px;align-items:center;z-index:2}
-header b{font-size:20px}nav{display:flex;gap:6px;overflow:auto;padding:10px 4vw;border-bottom:1px solid var(--line)}
-button,input,select,textarea{font:inherit;border:1px solid var(--ink);background:#fff;padding:8px;border-radius:5px}button{cursor:pointer}button.primary{background:var(--ink);color:#fff}
-main{max-width:1050px;margin:auto;padding:18px}.page{display:none}.page.active{display:block}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.card{background:#fff;border:1px solid var(--line);padding:14px;border-radius:7px}
-table{width:100%;border-collapse:collapse;background:#fff}th,td{padding:8px;border-bottom:1px solid var(--line);text-align:left}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0}label{display:grid;gap:4px}textarea{width:100%;min-height:260px;font-family:monospace}.muted{color:#666}.danger{color:#9a1c1c}#toast{position:fixed;right:15px;bottom:15px;background:#111;color:#fff;padding:10px 14px;border-radius:5px;display:none}
+:root{color-scheme:light;--ink:#171719;--paper:#F7F7F8;--white:#FFFFFF;--line:#D7D7DC;--muted:#65656D;--accent:#002FA7}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 "Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;background:var(--white);border:1px solid var(--line);padding:9px 13px;min-height:42px}button:hover{border-color:var(--accent);color:var(--accent)}button.primary{background:var(--accent);border-color:var(--accent);color:var(--white)}button:disabled{opacity:.5;cursor:default}input,select,textarea{width:100%;min-height:42px;border:1px solid var(--line);background:var(--white);padding:9px 10px;border-radius:0}input[type=checkbox]{width:19px;min-height:19px;height:19px;margin:0;accent-color:var(--accent)}input[type=range]{padding:0}textarea{resize:vertical;min-height:160px}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px max(20px,calc((100vw - 1160px)/2));background:var(--white);border-bottom:1px solid var(--ink)}header b{font-size:26px;font-weight:600;letter-spacing:-1px}#conn{font-size:13px;color:var(--muted)}nav{display:flex;gap:0;overflow:auto;background:var(--white);border-bottom:1px solid var(--line);padding:0 max(20px,calc((100vw - 1160px)/2));scrollbar-width:thin}nav button{white-space:nowrap;border:0;border-right:1px solid var(--line);padding:12px 18px}nav button[aria-current=page]{background:var(--accent);color:var(--white)}
+main{max-width:1160px;margin:auto;padding:28px 20px 70px}.page{display:none}.page.active{display:block}h2{font-size:34px;line-height:1.15;letter-spacing:-1px;font-weight:500;margin:0 0 20px}h3{font-size:20px;font-weight:500;margin:0 0 14px}p{margin:10px 0}.muted,small{color:var(--muted)}small{font-size:12px}a{color:var(--accent)}.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:20px}.section-head h2{margin:0}.toolbar,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.toolbar{margin:14px 0}.toolbar input,.toolbar select{width:auto}.toolbar button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line);margin-bottom:25px}.stat{background:var(--white);padding:16px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.stat strong{display:block;font-size:38px;font-weight:500;line-height:1.2;margin-top:12px;color:var(--accent)}.split{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr);gap:24px}.panel{background:var(--white);border:1px solid var(--line);padding:20px;margin-bottom:22px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:15px 0}.form-grid label{display:grid;gap:5px;font-size:13px}.form-grid .wide{grid-column:1/-1}.check-label{display:flex!important;align-items:center;gap:8px!important;min-height:32px}.weekday-picks{display:flex;gap:12px;flex-wrap:wrap}.weekday-picks label{display:flex;gap:5px;align-items:center}.form-status{min-height:22px;font-size:13px;color:var(--accent);margin-top:8px}.empty{padding:22px 0;color:var(--muted);border-top:1px solid var(--line)}
+.timeline-group{display:grid;grid-template-columns:90px minmax(0,1fr);border-top:1px solid var(--line);margin-bottom:16px}.date-mark{padding:15px 8px 0 0;font-size:13px;color:var(--muted)}.date-mark strong{display:block;font-size:29px;line-height:1.1;font-weight:500;color:var(--ink)}.timeline-item{padding:14px 0 14px 16px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:10px}.timeline-item.current{border-left:4px solid var(--accent);padding-left:13px;background:var(--white)}.timeline-item h4{font-size:17px;font-weight:500;margin:2px 0}.timeline-item .time{color:var(--accent);font-size:13px}.timeline-item.done h4{text-decoration:line-through;color:var(--muted)}.timeline-item .actions{justify-content:flex-end;align-content:center}.timeline-item .actions button{padding:6px 10px;font-size:13px}.badge{display:inline-block;border:1px solid var(--line);padding:1px 6px;margin-left:7px;font-size:11px;color:var(--muted)}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:11px 9px;vertical-align:top;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--muted);white-space:nowrap}td .actions{flex-wrap:nowrap}td button{min-height:36px;padding:5px 9px;font-size:13px}.error-list{border-left:3px solid var(--ink);padding:10px 15px;background:var(--paper);margin:14px 0}.error-list p{margin:4px 0}.focus-counter{font-size:56px;line-height:1.1;letter-spacing:-2px;margin:16px 0;color:var(--accent)}.completion{border:2px solid var(--accent);padding:18px;margin-bottom:20px;background:var(--white)}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0}.card{border:1px solid var(--line);padding:20px;background:var(--white)}.card p{white-space:pre-wrap}#toast{position:fixed;right:20px;bottom:20px;max-width:calc(100vw - 40px);background:var(--ink);color:var(--white);padding:12px 18px;z-index:10;display:none}details{border-top:1px solid var(--line);padding-top:14px;margin-top:18px}summary{cursor:pointer;font-weight:500}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}[hidden]{display:none!important}
+.timeline-item.task-item{grid-template-columns:minmax(0,1fr)}.timeline-item.task-item .actions{justify-content:flex-start}.timeline-item h4,.timeline-item p{overflow-wrap:anywhere}
+@media(max-width:760px){header{padding:14px 16px}header b{font-size:23px}nav{padding:0 16px}nav button{padding:11px 14px}main{padding:22px 16px 70px}h2{font-size:29px}.split{grid-template-columns:1fr;gap:0}.stats{grid-template-columns:repeat(2,1fr)}.stat strong{font-size:30px}.section-head{align-items:flex-start;flex-direction:column}.timeline-group{grid-template-columns:67px minmax(0,1fr)}.date-mark strong{font-size:25px}.timeline-item{grid-template-columns:1fr;padding-left:12px}.timeline-item .actions{justify-content:flex-start}.cards{grid-template-columns:1fr}.panel{padding:16px}.focus-counter{font-size:48px}.form-grid{gap:12px}.toolbar input{max-width:100%}}
 </style>
 </head>
 <body>
-<header><b>DormHub</b><span id="conn">连接中…</span><button onclick="login()">管理密码</button></header>
-<nav id="nav"></nav><main>
-<section id="dashboard" class="page active"><h2>概览</h2><div id="cards" class="cards"></div><p class="muted">所有数据保存在设备本地；断网不会影响设备核心功能。</p></section>
-<section id="daily" class="page"><h2>每日内容</h2><p><button class="primary" onclick="refreshDaily()">联网更新并缓存</button></p><div id="dailyCards" class="cards"><div class="card">正在读取本地缓存…</div></div><p class="muted">每天最多自动更新一次；断网时继续显示最近缓存。高中古诗文仅接纳高中篇目白名单，否则使用内置必背语料。英语内容由 <a href="https://zenquotes.io/" target="_blank" rel="noopener">ZenQuotes API</a> 提供。</p></section>
-<section id="timetable" class="page"><h2>课表</h2><div id="courseTable"></div><h3>添加课程</h3><div class="row"><label>课程<input id="cn"></label><label>教室<input id="cr"></label><label>教师<input id="ct"></label><label>星期<select id="cw"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select></label><label>开始<input id="cs" type="time" value="08:30"></label><label>结束<input id="ce" type="time" value="10:00"></label><label>起始周<input id="cwb" type="number" value="1" min="1" max="32"></label><label>结束周<input id="cwe" type="number" value="18" min="1" max="32"></label><label>单双周<select id="cp"><option value="0">每周</option><option value="1">单周</option><option value="2">双周</option></select></label><label>课前提醒（分钟）<input id="crm" type="number" value="20" min="0" max="180"></label></div><button class="primary" onclick="addCourse()">添加课程</button><h3>停课 / 调课 / 补课</h3><div id="exceptionTable"></div><div class="row"><label>原课程<select id="ecid"><option value="0">补课/按名称填写</option></select></label><label>课程名称<input id="ecn"></label><label>日期<input id="ed" type="date"></label><label>类型<select id="et"><option value="0">停课</option><option value="1">调课</option><option value="2">补课</option></select></label><label>星期<select id="ew"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select></label><label>开始<input id="es" type="time" value="08:30"></label><label>结束<input id="ee" type="time" value="10:00"></label><label>新教室<input id="er"></label></div><button onclick="addException()">添加变更</button></section>
-<section id="tasks" class="page"><h2>任务 / 作业 / 考试</h2><p><button onclick="taskView='all';render()">全部</button> <button onclick="taskView='today';render()">今天</button> <button onclick="taskView='tomorrow';render()">明天</button> <button onclick="taskView='week';render()">本周</button></p><div id="taskTable"></div><div class="row"><label>标题<input id="tt"></label><label>说明<input id="tx"></label><label>关联课程<input id="tc"></label><label>类型<select id="ty"><option value="0">待办</option><option value="1">作业</option><option value="2">考试</option><option value="3">日程</option></select></label><label>截止时间<input id="td" type="datetime-local"></label><label>提醒时间<input id="tr" type="datetime-local"></label><label>优先级<select id="tp"><option value="1">低</option><option value="2">中</option><option value="3">高</option></select></label></div><button class="primary" onclick="addTask()">添加任务</button></section>
-<section id="alarms" class="page"><h2>闹钟</h2><div id="alarmTable"></div><div class="row"><label>名称<input id="an" value="闹钟"></label><label>类型<select id="ay"><option value="0">普通</option><option value="1">午休</option><option value="2">考试</option></select></label><label>时间<input id="at" type="time" value="07:00"></label><label>重复<select id="aw"><option value="0">一次性（明天）</option><option value="62">工作日</option><option value="65">周末</option><option value="127">每天</option></select></label><label>贪睡分钟<input id="as" type="number" value="5" min="1" max="60"></label><label>渐强音量<select id="ag"><option value="1">开启</option><option value="0">关闭</option></select></label></div><button class="primary" onclick="addAlarm()">添加闹钟</button></section>
-<section id="pomodoro" class="page"><h2>番茄钟</h2><div class="cards"><button onclick="action('focus_25')">25 / 5</button><button onclick="action('focus_50')">50 / 10</button><button class="primary" onclick="action('focus_toggle')">开始 / 暂停 / 继续</button><button onclick="action('focus_stop')">放弃本轮</button></div><h3>自定义专注</h3><div class="row"><label>科目<input id="fs" value="自主学习"></label><label>专注分钟<input id="fw" type="number" min="1" max="240" value="25"></label><label>休息分钟<input id="fb" type="number" min="1" max="60" value="5"></label></div><button onclick="startCustomFocus()">保存并开始</button><div id="focusHistory"></div></section>
-<section id="audio" class="page"><h2>本地音频</h2><p>从 SD 卡 <code>/assets/audio</code> 播放 WAV 或 MP3，音频始终留在本机。</p><p><button onclick="loadAudio()">刷新列表</button> <button onclick="action('audio_stop')">停止播放</button></p><div id="audioList"></div></section>
-<section id="settings" class="page"><h2>设置</h2><div class="row"><label>设备名称<input id="sdn"></label><label>音量<input id="sv" type="range" min="0" max="100"></label><label>安静开始<input id="sqs" type="time"></label><label>安静结束<input id="sqe" type="time"></label><label>校园 Wi-Fi SSID<input id="sws"></label><label>校园 Wi-Fi 密码<input id="swp" type="password"></label><label>管理密码（至少 12 位）<input id="sweb" type="password" minlength="12"></label></div><button class="primary" onclick="saveSettings()">保存设置</button></section>
-<section id="transfer" class="page"><h2>导入 / 导出 / 备份</h2><p><button onclick="downloadJson()">下载完整 JSON</button> <button onclick="action('backup')">备份到 SD 卡</button></p><textarea id="json"></textarea><p><button class="primary" onclick="importJson()">校验并导入 JSON</button></p></section>
-<section id="wifi" class="page"><h2>Wi-Fi</h2><p>配置入口：<b>http://192.168.4.1</b></p><p>SoftAP 与核心功能完全隔离；即使网络不可用，课表、闹钟和计时仍正常工作。</p></section>
-<section id="system" class="page"><h2>系统</h2><div class="cards"><div class="card">双 OTA 分区<br><b>已启用</b></div><div class="card">配置 CRC<br><b>已启用</b></div><div class="card">原子文件写入<br><b>已启用</b></div><div class="card">看门狗 / 崩溃日志<br><b>已启用</b></div></div><p><button onclick="action('set_time')">用手机时间校时</button> <button onclick="refresh()">刷新状态</button></p></section>
-</main><div id="toast"></div>
+<header><b>DormHub</b><span id="conn" role="status">连接设备中…</span></header>
+<nav id="nav" aria-label="管理页面"></nav>
+<main>
+<section id="dashboard" class="page active" aria-labelledby="dashboardTitle">
+  <div class="section-head"><h2 id="dashboardTitle">今天</h2><span id="todayDate" class="muted"></span></div>
+  <div id="cards" class="stats"></div><div id="dashboardCompletion"></div>
+  <div class="split"><div><h3>今日课程</h3><div id="todayCourses"></div><h3 id="tomorrowTitle">明日课程</h3><div id="tomorrowCourses"></div></div><div><h3>待办与作业</h3><div id="todayTasks"></div><div class="panel"><h3>专注</h3><div id="dashboardFocus"></div><button class="primary" onclick="show('pomodoro')">打开专注</button></div></div></div>
+</section>
+<section id="timetable" class="page" aria-labelledby="timetableTitle">
+  <div class="section-head"><h2 id="timetableTitle">课表</h2><span id="courseCapacity" class="muted"></span></div>
+  <div class="toolbar"><label for="scheduleDate">查看日期</label><input id="scheduleDate" type="date" onchange="loadTimetable()"><button onclick="scheduleDate.value=dateKey();loadTimetable()">今天</button><button onclick="newCourse()">添加课程</button></div>
+  <div id="scheduleTimeline"></div>
+  <details class="panel"><summary>学期设置</summary><form id="semesterForm" onsubmit="saveSemester(event)"><div class="form-grid"><label>第一周开始日期<input id="semesterStart" type="date" required></label><label>学期结束日期<input id="semesterEnd" type="date" required></label><label>总周数<input id="semesterWeeks" type="number" min="1" max="32" required></label></div><p class="muted">课表周次由学期开始日期计算。请填写学校第一周对应的起始日期。</p><button type="submit">保存学期</button><div id="semesterStatus" class="form-status" role="status"></div></form></details>
+  <div class="split"><div><h3>全部课程</h3><div id="courseTable" class="table-wrap"></div></div><form id="courseForm" class="panel" onsubmit="saveCourse(event)">
+    <h3 id="courseFormTitle">添加课程</h3><input id="courseId" type="hidden">
+    <div class="form-grid"><label class="wide">课程名称<input id="cn" required maxlength="47"></label><label>教室<input id="cr" maxlength="23"></label><label>教师<input id="ct" maxlength="31"></label><label>星期<select id="cw"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select></label><label>周次<input id="cweeks" value="1-18" required aria-describedby="weeksHelp"></label><label>开始<input id="cs" type="time" value="08:30" required></label><label>结束<input id="ce" type="time" value="10:00" required></label><label>单双周<select id="cp"><option value="0">每周</option><option value="1">单周</option><option value="2">双周</option></select></label><label>课前提醒（分钟）<input id="crm" type="number" value="20" min="0" max="180" required></label><label class="check-label"><input id="cen" type="checkbox" checked>启用课程</label></div>
+    <p id="weeksHelp" class="muted">周次支持 1-18 或 1-8,10,12-18，最多 32 周。</p><div class="actions"><button class="primary" type="submit">保存课程</button><button type="button" onclick="newCourse()">取消编辑</button></div><div id="courseStatus" class="form-status" role="status"></div>
+  </form></div>
+  <div class="panel"><h3>从 Excel 粘贴 / 导入 CSV</h3><p class="muted">首行为表头。必需列：课程、星期、开始、结束；可选列：教室、教师、周次、起始周、结束周、单双周、提醒分钟。时间用 08:30，星期用 1–6、0（周日）或周一等文字。</p><div class="toolbar"><label for="courseCsvFile">选择 CSV / TSV</label><input id="courseCsvFile" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" onchange="readCourseCsv(event)"><button onclick="downloadCourseTemplate()">下载 CSV 模板</button></div><label for="coursePaste" class="visually-hidden">粘贴课程表格</label><textarea id="coursePaste" placeholder="把 Excel 表格连同表头粘贴到这里" oninput="invalidatePreview()"></textarea><div class="toolbar"><label for="importMode">导入方式</label><select id="importMode" onchange="invalidatePreview()"><option value="append">追加到现有课表</option><option value="replace">替换全部课程</option></select><button onclick="previewCourses()">预览并校验</button><button id="applyCourses" class="primary" disabled onclick="applyCourseImport()">导入课程</button></div><div id="coursePreview" aria-live="polite"></div></div>
+  <div class="split"><div class="panel"><h3>整日调课 / 假期停课</h3><div id="calendarTable"></div><form id="calendarForm" onsubmit="saveCalendar(event)"><div class="form-grid"><label>规则<select id="calendarType" onchange="calendarSource.hidden=this.value!=='1';calendarSourceDate.required=this.value==='1'"><option value="0">假期停课</option><option value="1">互换两天课表</option></select></label><label>实际日期<input id="calendarStart" type="date" required></label><label>结束日期<input id="calendarEnd" type="date" required></label><label id="calendarSource" hidden>与哪一天互换课表<input id="calendarSourceDate" type="date"></label></div><p class="muted">假期包含起止两天；互换课表时，起止日期须为同一天，两天分别按对方课表上课。</p><button type="submit">添加日期规则</button><div id="calendarStatus" class="form-status" role="status"></div></form></div>
+  <div class="panel"><h3>单节停课 / 调课 / 补课</h3><div id="exceptionTable" class="table-wrap"></div><form id="exceptionForm" onsubmit="saveException(event)"><div class="form-grid"><label>原课程<select id="ecid"><option value="0">按名称添加补课</option></select></label><label>课程名称<input id="ecn" maxlength="47"></label><label>日期<input id="ed" type="date" required></label><label>类型<select id="et"><option value="0">停课</option><option value="1">调课</option><option value="2">补课</option></select></label><label>开始<input id="es" type="time" value="08:30" required></label><label>结束<input id="ee" type="time" value="10:00" required></label><label class="wide">新教室<input id="er" maxlength="23"></label></div><button type="submit">添加单节变更</button><div id="exceptionStatus" class="form-status" role="status"></div></form></div></div>
+</section>
+<section id="tasks" class="page" aria-labelledby="tasksTitle"><div class="section-head"><h2 id="tasksTitle">任务与作业</h2><span id="taskCapacity" class="muted"></span></div><div class="toolbar" id="taskFilters"><button aria-pressed="true" data-view="open" onclick="setTaskView('open')">未完成</button><button aria-pressed="false" data-view="today" onclick="setTaskView('today')">今天</button><button aria-pressed="false" data-view="tomorrow" onclick="setTaskView('tomorrow')">明天</button><button aria-pressed="false" data-view="week" onclick="setTaskView('week')">本周</button><button aria-pressed="false" data-view="all" onclick="setTaskView('all')">全部</button><button onclick="newTask()">添加任务</button></div><div class="split"><div id="taskTimeline"></div><form id="taskForm" class="panel" onsubmit="saveTask(event)"><h3 id="taskFormTitle">添加任务</h3><input id="taskId" type="hidden"><div class="form-grid"><label class="wide">标题<input id="tt" required maxlength="63"></label><label class="wide">说明<textarea id="tx" maxlength="127" style="min-height:84px"></textarea></label><label>关联科目<input id="tc" maxlength="47"></label><label>类型<select id="ty"><option value="0">待办</option><option value="1">作业</option><option value="2">考试</option><option value="3">日程</option></select></label><label>截止时间<input id="td" type="datetime-local"></label><label>提醒时间<input id="tr" type="datetime-local"></label><label>优先级<select id="tp"><option value="1">低</option><option value="2" selected>中</option><option value="3">高</option></select></label><label>重复<select id="trepeat"><option value="0">不重复</option><option value="1">每天</option><option value="2">工作日</option><option value="3">每周</option><option value="4">每月</option></select></label></div><p class="muted">重复任务完成后，下次提醒与截止日期会按规则顺延。</p><div class="actions"><button class="primary" type="submit">保存任务</button><button type="button" onclick="newTask()">取消编辑</button></div><div id="taskStatus" class="form-status" role="status"></div></form></div></section>
+<section id="alarms" class="page" aria-labelledby="alarmsTitle"><div class="section-head"><h2 id="alarmsTitle">闹钟</h2><span id="alarmCapacity" class="muted"></span></div><div class="split"><div id="alarmTable"></div><form id="alarmForm" class="panel" onsubmit="saveAlarm(event)"><h3 id="alarmFormTitle">添加闹钟</h3><input id="alarmId" type="hidden"><div class="form-grid"><label class="wide">名称<input id="an" value="闹钟" required maxlength="47"></label><label>类型<select id="ay"><option value="0">普通</option><option value="1">午休</option><option value="2">考试</option></select></label><label>时间<input id="at" type="time" value="07:00" required></label><label>重复<select id="alarmRepeat" onchange="updateAlarmRepeat()"><option value="once">一次性</option><option value="custom">自选星期</option><option value="workdays">工作日</option><option value="weekend">周末</option><option value="daily">每天</option></select></label><label id="alarmDateLabel">日期<input id="alarmDate" type="date"></label><div class="wide" id="alarmWeekdays" hidden><span>重复星期</span><div id="weekdayPicks" class="weekday-picks"></div></div><label>贪睡分钟<input id="as" type="number" value="5" min="1" max="60" required></label><label class="check-label"><input id="ag" type="checkbox" checked>渐强音量</label><label class="check-label"><input id="aenabled" type="checkbox" checked>启用闹钟</label></div><div class="actions"><button class="primary" type="submit">保存闹钟</button><button type="button" onclick="newAlarm()">取消编辑</button></div><div id="alarmStatus" class="form-status" role="status"></div></form></div></section>
+<section id="pomodoro" class="page" aria-labelledby="focusTitle"><h2 id="focusTitle">专注</h2><div id="focusCompletion"></div><div class="split"><div><div class="panel"><div id="focusState"></div><div class="actions"><button onclick="action('focus_toggle')">暂停 / 继续</button><button onclick="action('focus_stop')">放弃本轮</button></div></div><h3>科目投入时间</h3><p class="muted">专注期间的投入时间计入统计，暂停与休息不计入，保留近 7 个自然日。</p><div id="subjectHistory" class="table-wrap"></div><h3>近 7 天</h3><div id="focusHistory" class="table-wrap"></div></div><form id="focusForm" class="panel" onsubmit="startCustomFocus(event)"><h3>开始新的专注</h3><div class="form-grid"><label class="wide">关联作业<select id="focusTask" onchange="chooseFocusTask()"><option value="0">自由专注</option></select></label><label class="wide">科目<input id="fs" value="自主学习" maxlength="47" required></label><label>专注分钟<input id="fw" type="number" min="1" max="180" value="25" required></label><label>休息分钟<input id="fb" type="number" min="1" max="60" value="5" required></label></div><div class="actions"><button type="button" onclick="fw.value=25;fb.value=5;markDirty('focusForm')">25 / 5</button><button type="button" onclick="fw.value=50;fb.value=10;markDirty('focusForm')">50 / 10</button><button class="primary" type="submit">开始专注</button></div><div id="focusStatus" class="form-status" role="status"></div></form></div></section>
+<section id="daily" class="page"><h2>每日内容</h2><p><button class="primary" onclick="refreshDaily()">联网更新并缓存</button></p><div id="dailyCards" class="cards"></div><p class="muted">断网时显示最近缓存。英语内容来自 <a href="https://zenquotes.io/" target="_blank" rel="noopener">ZenQuotes API</a>。</p></section>
+<section id="audio" class="page"><h2>本地音频</h2><p class="muted">从 SD 卡 /assets/audio 播放 WAV 或 MP3。</p><div class="toolbar"><button onclick="loadAudio()">刷新列表</button><button onclick="action('audio_stop')">停止播放</button></div><div id="audioList" class="table-wrap"></div></section>
+<section id="settings" class="page"><h2>设置</h2><form id="settingsForm" class="panel" onsubmit="saveSettings(event)"><div class="form-grid"><label>设备名称<input id="sdn" maxlength="31" required></label><label>音量<input id="sv" type="range" min="0" max="100"></label><label>安静开始<input id="sqs" type="time" required></label><label>安静结束<input id="sqe" type="time" required></label><label class="check-label"><input id="smuted" type="checkbox">静音</label><label class="check-label"><input id="sdnd" type="checkbox">免打扰</label><label>校园 Wi-Fi SSID<input id="sws" maxlength="32" autocomplete="off"></label><label>校园 Wi-Fi 密码<input id="swp" type="password" maxlength="64" autocomplete="new-password"></label><label class="wide">设备热点密码<input id="sweb" type="password" minlength="12" maxlength="32" required autocomplete="new-password"></label></div><p class="muted">连接设备热点后即可管理。热点密码用于连接 Wi-Fi；修改网络设置后重启设备生效。</p><button class="primary" type="submit">保存设置</button><div id="settingsStatus" class="form-status" role="status"></div></form><div class="panel"><h3>时间与连接</h3><p>管理地址：<a href="http://192.168.4.1">http://192.168.4.1</a></p><p class="muted">课表、任务与闹钟按北京时间（UTC+8）保存与显示。</p><button onclick="action('set_time')">用手机时间校时</button></div></section>
+<section id="transfer" class="page"><h2>备份与恢复</h2><div class="toolbar"><button onclick="downloadJson()">下载完整 JSON</button><button onclick="action('backup')">备份到 SD 卡</button></div><p class="muted">完整 JSON 恢复会替换设备数据。日常编辑请使用课程、任务和闹钟页面。</p><label for="json">完整设备 JSON</label><textarea id="json" spellcheck="false"></textarea><div class="toolbar"><button onclick="resetBackupText()">载入最新设备数据</button><button class="primary" onclick="importJson()">校验并恢复 JSON</button></div></section>
+</main><div id="toast" role="status" aria-live="polite"></div>
 <script>
-const pages=[['dashboard','概览'],['daily','每日'],['timetable','课表'],['tasks','任务'],['alarms','闹钟'],['pomodoro','番茄钟'],['audio','音频'],['settings','设置'],['transfer','导入导出'],['wifi','Wi-Fi'],['system','系统']];let state=null,taskView='all';let password=sessionStorage.dormhubPassword||'';
-nav.innerHTML=pages.map(p=>`<button onclick="show('${p[0]}')">${p[1]}</button>`).join('');
-function show(id){document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));document.getElementById(id).classList.add('active')}
-function toast(s,bad=false){let t=document.getElementById('toast');t.textContent=s;t.className=bad?'danger':'';t.style.display='block';setTimeout(()=>t.style.display='none',2500)}
-function login(){let p=prompt('请输入设备设置页显示的管理密码',password);if(p!==null){password=p;sessionStorage.dormhubPassword=p;refresh()}}
-async function api(url,opt={}){opt.headers={...(opt.headers||{}),'X-DormHub-Password':password};let r=await fetch(url,opt);if(!r.ok)throw Error(await r.text()||r.status);return r}
-const hm=s=>{let [h,m]=s.split(':').map(Number);return h*60+m},mh=m=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function refresh(){try{state=await (await api('/api/state')).json();conn.textContent='设备在线';render();loadDaily()}catch(e){conn.textContent='认证或连接失败';toast(e.message,true)}}
-async function loadDaily(){try{let d=await(await api('/api/daily')).json();dailyCards.innerHTML=`<div class="card"><b>每日金句</b><p>${esc(d.quote)}</p><small>${esc(d.quote_source)}</small></div><div class="card"><b>${esc(d.poem_title)}</b><p>${esc(d.poem)}</p><small>${esc(d.poem_author)}</small></div><div class="card"><b>英语好句</b><p lang="en">${esc(d.english)}</p><small>— ${esc(d.english_author)}</small><hr><p>${esc(d.translation)}</p></div>`}catch(e){dailyCards.innerHTML='<div class="card danger">缓存读取失败：'+esc(e.message)+'</div>'}}
-async function refreshDaily(){await action('refresh_daily');toast('将在连接互联网后更新');setTimeout(loadDaily,2500)}
-function render(){cards.innerHTML=[['课程',state.courses.length],['未完成任务',state.tasks.filter(x=>x.status===0).length],['闹钟',state.alarms.filter(x=>x.enabled).length],['今日专注',Math.floor(state.focus.today_seconds/60)+' 分钟']].map(x=>`<div class="card">${x[0]}<br><b>${x[1]}</b></div>`).join('');
-courseTable.innerHTML='<table><tr><th>课程</th><th>时间</th><th>教室</th><th>教师</th><th></th></tr>'+state.courses.map((c,i)=>`<tr><td>${esc(c.name)}</td><td>周${'日一二三四五六'[c.weekday]} ${mh(c.start_minute)}-${mh(c.end_minute)}</td><td>${esc(c.room)}</td><td>${esc(c.teacher)}</td><td><button onclick="removeItem('courses',${i})">删除</button></td></tr>`).join('')+'</table>';
-ecid.innerHTML='<option value="0">补课/按名称填写</option>'+state.courses.map(c=>`<option value="${c.id}">周${'日一二三四五六'[c.weekday]} ${mh(c.start_minute)} ${esc(c.name)}</option>`).join('');
-exceptionTable.innerHTML='<table><tr><th>日期</th><th>课程</th><th>类型</th><th>新安排</th><th></th></tr>'+state.course_exceptions.map((e,i)=>`<tr><td>${new Date(e.date*1000).toLocaleDateString()}</td><td>${esc(e.course)}</td><td>${['停课','调课','补课'][e.type]}</td><td>${mh(e.start_minute)}-${mh(e.end_minute)} ${esc(e.room)}</td><td><button onclick="removeItem('course_exceptions',${i})">删除</button></td></tr>`).join('')+'</table>';
-let n=new Date(),day=new Date(n.getFullYear(),n.getMonth(),n.getDate()).getTime(),tom=day+86400000,week=day+(8-(n.getDay()||7))*86400000,indexed=state.tasks.map((t,i)=>({t,i})).filter(x=>taskView==='today'?x.t.due*1000>=day&&x.t.due*1000<tom:taskView==='tomorrow'?x.t.due*1000>=tom&&x.t.due*1000<tom+86400000:taskView==='week'?x.t.due*1000>=day&&x.t.due*1000<week:true);taskTable.innerHTML='<table><tr><th>任务</th><th>类型</th><th>截止</th><th></th></tr>'+indexed.map(x=>`<tr><td>${esc(x.t.title)}</td><td>${['待办','作业','考试','日程'][x.t.type]}</td><td>${x.t.due?new Date(x.t.due*1000).toLocaleString():'-'}</td><td><button onclick="removeItem('tasks',${x.i})">删除</button></td></tr>`).join('')+'</table>';
-alarmTable.innerHTML='<table><tr><th>闹钟</th><th>类型</th><th>时间</th><th>重复</th><th></th></tr>'+state.alarms.map((a,i)=>`<tr><td>${esc(a.title)}</td><td>${['普通','午休','考试'][a.type]||'普通'}</td><td>${mh(a.minute)}</td><td>${a.weekdays||'一次性'}</td><td><button onclick="removeItem('alarms',${i})">删除</button></td></tr>`).join('')+'</table>';let focusState=['未开始','专注中','已暂停','休息中'][state.focus.status]||'未知';focusHistory.innerHTML=`<div class="card"><b>${focusState}</b><p>剩余 ${Math.floor((state.focus.remaining_seconds||0)/60)}:${String((state.focus.remaining_seconds||0)%60).padStart(2,'0')}</p></div><h3>近 7 天</h3><table><tr><th>日期键</th><th>分钟</th><th>轮次</th></tr>`+state.focus.history.map(h=>`<tr><td>${h.day||'-'}</td><td>${Math.floor(h.seconds/60)}</td><td>${h.cycles}</td></tr>`).join('')+'</table>';fs.value=state.focus.subject;fw.value=state.focus.work_minutes;fb.value=state.focus.break_minutes;json.value=JSON.stringify(state,null,2);let s=state.settings;sdn.value=s.device_name;sv.value=s.volume;sqs.value=mh(s.quiet_start);sqe.value=mh(s.quiet_end);sws.value=s.wifi_ssid;swp.value=s.wifi_password;sweb.value=s.web_password}
-async function push(reload=true){await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)});toast('已保存到设备');if(reload)await refresh()}
-function addCourse(){let first=Math.max(1,Math.min(32,+cwb.value)),last=Math.max(first,Math.min(32,+cwe.value)),mask=0;for(let w=first;w<=last;w++)mask|=(1<<(w-1))>>>0;state.courses.push({name:cn.value,room:cr.value,teacher:ct.value,weekday:+cw.value,start_minute:hm(cs.value),end_minute:hm(ce.value),week_mask:mask>>>0,parity:+cp.value,remind_minutes:+crm.value,enabled:true});push()}
-function addException(){let source=state.courses.find(c=>c.id===+ecid.value),name=source?source.name:ecn.value,weekday=source?source.weekday:+ew.value;if(!ed.value||!name)return toast('请选择或填写课程',true);state.course_exceptions.push({date:Math.floor(new Date(ed.value+'T00:00:00').getTime()/1000),course_id:source?source.id:0,course:name,room:er.value,weekday,start_minute:hm(es.value),end_minute:hm(ee.value),type:+et.value,enabled:true});push()}
-function addTask(){state.tasks.push({title:tt.value,description:tx.value,course:tc.value,due:td.value?Math.floor(new Date(td.value).getTime()/1000):0,reminder:tr.value?Math.floor(new Date(tr.value).getTime()/1000):0,type:+ty.value,status:0,priority:+tp.value,repeat:0});push()}
-function addAlarm(){let minute=hm(at.value),weekdays=+aw.value,one=0;if(!weekdays){let d=new Date();d.setDate(d.getDate()+1);d.setHours(Math.floor(minute/60),minute%60,0,0);one=Math.floor(d.getTime()/1000)}state.alarms.push({title:an.value,one_shot:one,minute,weekdays,snooze:+as.value,type:+ay.value,enabled:true,gradual:+ag.value===1});push()}
-async function startCustomFocus(){Object.assign(state.focus,{subject:fs.value,work_minutes:+fw.value,break_minutes:+fb.value});await push();await action('focus_toggle')}
-function removeItem(k,i){if(confirm('确认删除？')){state[k].splice(i,1);push()}}
-function saveSettings(){if(sweb.value.length<12)return toast('管理密码至少需要 12 位',true);let old=password;Object.assign(state.settings,{device_name:sdn.value,volume:+sv.value,quiet_start:hm(sqs.value),quiet_end:hm(sqe.value),wifi_ssid:sws.value,wifi_password:swp.value,web_password:sweb.value});push(false).then(()=>{if(old!==sweb.value){password=sweb.value;sessionStorage.dormhubPassword=password}refresh()}).catch(e=>toast(e.message,true))}
-async function action(name,extra={}){let payload={action:name,...extra};if(name==='set_time')payload.epoch=Math.floor(Date.now()/1000);try{await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});toast('操作已发送');setTimeout(refresh,400)}catch(e){toast(e.message,true)}}
-async function loadAudio(){try{let list=await(await api('/api/audio')).json();audioList.innerHTML=list.length?'<table><tr><th>文件</th><th>格式</th><th>大小</th><th></th></tr>'+list.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.format}</td><td>${Math.ceil(x.size/1024)} KB</td><td><button data-file="${esc(x.name)}" onclick="playAudio(this.dataset.file)">播放</button></td></tr>`).join('')+'</table>':'SD 卡音频目录为空'}catch(e){toast(e.message,true)}}
-function playAudio(file){action('audio_play',{file})}
-function downloadJson(){let b=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='dormhub-backup.json';a.click();URL.revokeObjectURL(a.href)}
-async function importJson(){try{let candidate=JSON.parse(json.value);await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(candidate)});toast('导入成功');refresh()}catch(e){toast('导入失败：'+e.message,true)}}password?refresh():login();
-</script></body></html>
+'use strict';
+const $ = id => document.getElementById(id);
+const pages = [['dashboard','今天'],['timetable','课表'],['tasks','任务'],['alarms','闹钟'],['pomodoro','专注'],['daily','每日'],['audio','音频'],['settings','设置'],['transfer','备份']];
+const limits = {courses:96,tasks:32,alarms:16,course_exceptions:24,calendar_rules:16};
+const repeats = ['不重复','每天','工作日','每周','每月'];
+const dayNames = ['周日','周一','周二','周三','周四','周五','周六'];
+let state = null, taskView = 'open', activePage = 'dashboard', todaySchedule = null, importPreview = null;
+let refreshing = false, mutationPending = false, timetableRequest = 0, refreshPromise = null;
+const dirtyForms = new Set();
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bytes = value => new TextEncoder().encode(String(value)).length;
+const hm = text => {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(text));
+  if (!match || +match[1] > 23 || +match[2] > 59) throw Error('时间须为 00:00–23:59');
+  return +match[1]*60 + +match[2];
+};
+const mh = minute => `${String(Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
+// Device dates always use UTC+8, even if a phone is in another time zone.
+const dateKey = (epoch = Date.now()/1000) => new Date(epoch*1000 + 8*3600000).toISOString().slice(0,10);
+const dateEpoch = (date, time = '00:00') => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error('请选择有效日期');
+  hm(time);
+  const value = Date.parse(`${date}T${time}:00+08:00`)/1000;
+  if (!Number.isFinite(value) || dateKey(value) !== date) throw Error('日期无效');
+  return value;
+};
+const inputDateTime = epoch => epoch ? new Date(epoch*1000 + 8*3600000).toISOString().slice(0,16) : '';
+const inputEpoch = value => value ? dateEpoch(value.slice(0,10),value.slice(11,16)) : 0;
+const nextDate = date => dateKey(dateEpoch(date)+86400);
+const weekday = date => new Date(dateEpoch(date)*1000+8*3600000).getUTCDay();
+const prettyDate = date => `${date.slice(5,7)}月${date.slice(8,10)}日 ${dayNames[weekday(date)]}`;
+function checkText(value,label,capacity,required=false) {
+  if (required && !value.trim()) throw Error(`${label}不能为空`);
+  if (bytes(value)>=capacity) throw Error(`${label}最多 ${capacity-1} 个 UTF-8 字节（中文通常占 3 字节）`);
+}
+function integer(value,label,min,max) {
+  if (!/^\d+$/.test(String(value)) || +value<min || +value>max) throw Error(`${label}须为 ${min}–${max} 的整数`);
+  return +value;
+}
+function markDirty(id) { dirtyForms.add(id); }
+function status(id,message,bad=false) { $(id).textContent=message; $(id).style.color=bad?'var(--ink)':'var(--accent)'; }
+function toast(message) {
+  $('toast').textContent=message; $('toast').style.display='block';
+  clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').style.display='none',3500);
+}
+async function api(url,options={}) {
+  const response=await fetch(url,{cache:'no-store',...options});
+  if (!response.ok) { const error=Error(await response.text()||`请求失败（${response.status}）`); error.status=response.status; throw error; }
+  return response;
+}
+function show(id) {
+  activePage=id;
+  document.querySelectorAll('.page').forEach(el=>el.classList.toggle('active',el.id===id));
+  document.querySelectorAll('#nav button').forEach(el=>el.setAttribute('aria-current',el.dataset.page===id?'page':'false'));
+  if (id==='audio') loadAudio();
+  if (id==='daily') loadDaily();
+  if (id==='timetable') loadTimetable();
+}
+function refresh(quiet=false) {
+  if (refreshing) return refreshPromise;
+  refreshing=true;
+  refreshPromise=(async()=>{
+    try {
+      state=await(await api('/api/state')).json();
+      $('conn').textContent='设备在线'; render(); await loadTimetable(true);
+    } catch(error) {
+      $('conn').textContent='连接中断'; if (!quiet) toast(error.message);
+    } finally { refreshing=false;refreshPromise=null; }
+  })();
+  return refreshPromise;
+}
+async function manage(collection,operation,extra={}) {
+  if (mutationPending) throw Error('正在保存，请稍候');
+  mutationPending=true;
+  try {
+    if(refreshPromise)await refreshPromise;
+    await api('/api/manage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({collection,operation,...extra})});
+    await refresh(true);
+  } catch(error) {
+    if(error.status===409)await refresh(true);
+    throw error;
+  } finally { mutationPending=false; }
+}
+async function action(name,extra={}) {
+  try {
+    await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:name,...extra,...(name==='set_time'?{epoch:Math.floor(Date.now()/1000)}:{})})});
+    toast('操作已发送'); setTimeout(()=>refresh(true),400);
+  } catch(error) { toast(error.message); }
+}
+function empty(message) { return `<p class="empty">${esc(message)}</p>`; }
+function groupItems(items,keyOf,renderItem) {
+  const groups=new Map();
+  for (const item of items) { const key=keyOf(item); if(!groups.has(key))groups.set(key,[]); groups.get(key).push(item); }
+  return [...groups].map(([key,rows])=>`<div class="timeline-group"><div class="date-mark">${key==='none'?'未设日期':`<strong>${key.slice(8,10)}</strong>${key.slice(5,7)}月 ${dayNames[weekday(key)]}`}</div><div>${rows.map(renderItem).join('')}</div></div>`).join('');
+}
+function courseTimeline(courses,date) {
+  return courses.length?groupItems(courses,()=>date,c=>`<article class="timeline-item${c.current?' current':''}"><div><span class="time">${mh(c.start_minute)}–${mh(c.end_minute)}</span>${c.current?'<span class="badge">正在上课</span>':''}${c.changed?'<span class="badge">已调课</span>':''}<h4>${esc(c.name)}</h4><small>${esc([c.room,c.teacher].filter(Boolean).join(' · '))}</small>${c.current?`<p class="time">距离下课 ${Math.max(0,Math.ceil((c.end-Date.now()/1000)/60))} 分钟</p>`:''}</div><div class="actions">${state?.courses.some(row=>row.id===c.id)?`<button onclick="editCourse(${Number(c.id)})">编辑</button>`:''}</div></article>`):empty('当天没有课程');
+}
+async function loadTimetable(quiet=false) {
+  const requested=$('scheduleDate').value||dateKey(),serial=++timetableRequest;
+  try {
+    const result=await(await api(`/api/timetable?date=${encodeURIComponent(requested)}`)).json();
+    if (serial!==timetableRequest || ($('scheduleDate').value||dateKey())!==requested) return;
+    $('scheduleTimeline').innerHTML=courseTimeline(result.courses||[],requested);
+    const today=requested===dateKey()?result:await(await api(`/api/timetable?date=${dateKey()}`)).json();
+    if(serial!==timetableRequest)return;
+    todaySchedule=today; renderDashboardSchedule();
+  } catch(error) {
+    if (!quiet) $('scheduleTimeline').innerHTML=empty(`课表读取失败：${error.message}`);
+    if (!todaySchedule) $('todayCourses').innerHTML=empty('课表暂不可用');
+  }
+}
+function renderDashboardSchedule() {
+  if (!todaySchedule) return;
+  const today=dateKey();
+  $('todayCourses').innerHTML=courseTimeline(todaySchedule.courses||[],today);
+  $('tomorrowCourses').innerHTML=courseTimeline(todaySchedule.tomorrow||[],nextDate(today));
+  $('tomorrowTitle').textContent=new Date(Date.now()+8*3600000).getUTCHours()>=18?'今晚先看明日课程':'明日课程';
+}
+function render() {
+  if (!state) return;
+  $('todayDate').textContent=prettyDate(dateKey());
+  $('cards').innerHTML=[['本学期课程',state.courses.length],['未完成任务',state.tasks.filter(t=>t.status===0).length],['已启用闹钟',state.alarms.filter(a=>a.enabled).length],['今日专注',`${Math.floor(state.focus.today_seconds/60)} 分钟`]].map(([label,value])=>`<div class="stat">${label}<strong>${esc(value)}</strong></div>`).join('');
+  $('courseCapacity').textContent=`${state.courses.length} / ${limits.courses} 节课程`;
+  $('taskCapacity').textContent=`${state.tasks.length} / ${limits.tasks} 项任务`;
+  $('alarmCapacity').textContent=`${state.alarms.length} / ${limits.alarms} 个闹钟`;
+  renderCourses(); renderTasks(); renderAlarms(); renderCalendar(); renderFocus(); syncForms();
+}
+function renderCourses() {
+  $('courseTable').innerHTML=state.courses.length?`<table><thead><tr><th>课程</th><th>安排</th><th>周次</th><th>操作</th></tr></thead><tbody>${state.courses.map(c=>`<tr><td>${esc(c.name)}${!c.enabled?'<span class="badge">已停用</span>':''}<br><small>${esc([c.room,c.teacher].filter(Boolean).join(' · '))}</small></td><td>${dayNames[c.weekday]}<br>${mh(c.start_minute)}–${mh(c.end_minute)}</td><td>${maskToWeeks(c.week_mask)}<br><small>${['每周','单周','双周'][c.parity]}</small></td><td><div class="actions"><button onclick="editCourse(${c.id})">编辑</button><button onclick="removeRecord('courses',${c.id})">删除</button></div></td></tr>`).join('')}</tbody></table>`:empty('还没有课程，添加一节或粘贴 Excel 表格。');
+  syncSelect('ecid',state.courses.map(c=>[c.id,`${dayNames[c.weekday]} ${mh(c.start_minute)} ${c.name}`]),'按名称添加补课');
+  $('exceptionTable').innerHTML=state.course_exceptions.length?`<table><thead><tr><th>日期 / 课程</th><th>变更</th><th>操作</th></tr></thead><tbody>${state.course_exceptions.map((e,index)=>`<tr><td>${dateKey(e.date)}<br>${esc(e.course)}</td><td>${['停课','调课','补课'][e.type]}${e.type!==0?`<br>${mh(e.start_minute)}–${mh(e.end_minute)}`:''}</td><td><button onclick="removeException(${index})">删除</button></td></tr>`).join('')}</tbody></table>`:empty('没有单节课程变更');
+}
+function syncSelect(id,options,zeroLabel) {
+  const el=$(id),selected=el.value,html=`<option value="0">${esc(zeroLabel)}</option>`+options.map(([value,label])=>`<option value="${Number(value)}">${esc(label)}</option>`).join('');
+  if (el.innerHTML!==html) { el.innerHTML=html; el.value=options.some(([value])=>String(value)===selected)?selected:'0'; }
+}
+function newCourse() { $('courseForm').reset(); $('courseId').value=''; $('courseFormTitle').textContent='添加课程'; dirtyForms.delete('courseForm'); status('courseStatus',''); }
+function editCourse(id) {
+  const c=state.courses.find(item=>item.id===id);
+  if (!c) return toast('课程已不存在');
+  show('timetable'); $('courseId').value=c.id; $('cn').value=c.name; $('cr').value=c.room; $('ct').value=c.teacher;
+  $('cw').value=c.weekday; $('cweeks').value=maskToWeeks(c.week_mask); $('cs').value=mh(c.start_minute);
+  $('ce').value=mh(c.end_minute); $('cp').value=c.parity; $('crm').value=c.remind_minutes; $('cen').checked=!!c.enabled;
+  $('courseFormTitle').textContent='编辑课程'; markDirty('courseForm'); $('courseForm').scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+function parseWeeks(text) {
+  let mask=0;
+  for (const part of String(text).replace(/，/g,',').split(',')) {
+    const match=/^\s*(\d{1,2})(?:\s*-\s*(\d{1,2}))?\s*$/.exec(part);
+    if (!match) throw Error('周次须为 1-18 或 1-8,10,12-18');
+    const first=integer(match[1],'周次',1,32),last=integer(match[2]??match[1],'周次',1,32);
+    if (last<first) throw Error('结束周不能早于起始周');
+    for (let week=first;week<=last;week++) mask=(mask|(1<<(week-1)))>>>0;
+  }
+  return mask>>>0;
+}
+function maskToWeeks(mask) {
+  const result=[];
+  for (let week=1;week<=32;week++) {
+    if (!((mask>>>(week-1))&1)) continue;
+    const first=week; while(week<32&&((mask>>>week)&1))week++;
+    result.push(first===week?String(first):`${first}-${week}`);
+  }
+  return result.join(',');
+}
+async function saveCourse(event) {
+  event.preventDefault();
+  try {
+    const id=+$('courseId').value,record={name:$('cn').value.trim(),room:$('cr').value.trim(),teacher:$('ct').value.trim(),weekday:+$('cw').value,start_minute:hm($('cs').value),end_minute:hm($('ce').value),week_mask:parseWeeks($('cweeks').value),parity:+$('cp').value,remind_minutes:integer($('crm').value,'提醒分钟',0,180),enabled:$('cen').checked};
+    validateCourse(record);
+    await manage('courses',id?'update':'add',{...(id?{id}:{}),record}); newCourse(); status('courseStatus','课程已保存');
+  } catch(error) { status('courseStatus',error.message,true); }
+}
+function taskActions(task) {
+  const reopen=task.status!==0;
+  return `<button onclick="toggleTask(${task.id},${!reopen},${task.due})">${reopen?(task.status===1?'撤销完成':'恢复任务'):'完成'}</button>${task.can_undo_repeat?`<button onclick="toggleTask(${task.id},false,${task.due})">撤销本次完成</button>`:''}${task.status===0&&task.type===1?`<button onclick="startTaskFocus(${task.id})">开始专注</button>`:''}<button onclick="editTask(${task.id})">编辑</button><button onclick="removeRecord('tasks',${task.id})">删除</button>`;
+}
+function taskRow(task) {
+  return `<article class="timeline-item task-item${task.status===1?' done':''}"><div><span class="time">${task.due?inputDateTime(task.due).slice(11):'未设截止时间'}</span><span class="badge">${['待办','作业','考试','日程'][task.type]}</span><h4>${esc(task.title)}</h4><small>${esc([task.course,repeats[task.repeat],task.status===1?'已完成':task.status===2?'已取消':''].filter(Boolean).join(' · '))}</small>${task.description?`<p>${esc(task.description)}</p>`:''}</div><div class="actions">${taskActions(task)}</div></article>`;
+}
+function sortedTasks(tasks) { return [...tasks].sort((a,b)=>(a.due||Number.MAX_SAFE_INTEGER)-(b.due||Number.MAX_SAFE_INTEGER)||b.priority-a.priority); }
+function filterTasks(tasks,view,today=dateKey()) {
+  const start=dateEpoch(today),end=start+86400,nextMonday=start+(8-(weekday(today)||7))*86400;
+  return tasks.filter(t=>view==='open'?t.status===0:view==='today'?t.due>=start&&t.due<end:view==='tomorrow'?t.due>=end&&t.due<end+86400:view==='week'?t.due>=start&&t.due<nextMonday:true);
+}
+function renderTasks() {
+  const tasks=sortedTasks(filterTasks(state.tasks,taskView));
+  $('taskTimeline').innerHTML=tasks.length?groupItems(tasks,t=>t.due?dateKey(t.due):'none',taskRow):empty('这个范围内没有任务');
+  const dashboard=sortedTasks(state.tasks.filter(t=>t.status===0)).slice(0,5);
+  $('todayTasks').innerHTML=dashboard.length?groupItems(dashboard,t=>t.due?dateKey(t.due):'none',taskRow):empty('待办已完成');
+  syncSelect('focusTask',state.tasks.filter(t=>t.status===0&&t.type===1).map(t=>[t.id,t.title]),'自由专注');
+  $('fs').readOnly=+$('focusTask').value!==0;
+}
+function setTaskView(view) {
+  taskView=view;
+  document.querySelectorAll('#taskFilters [data-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===view)));
+  if(state)renderTasks();
+}
+function newTask() { $('taskForm').reset(); $('taskId').value=''; $('taskFormTitle').textContent='添加任务'; dirtyForms.delete('taskForm'); status('taskStatus',''); }
+function editTask(id) {
+  const task=state.tasks.find(item=>item.id===id);
+  if (!task) return toast('任务已不存在');
+  show('tasks'); $('taskId').value=task.id;
+  for (const [field,key] of [['tt','title'],['tx','description'],['tc','course'],['ty','type'],['tp','priority'],['trepeat','repeat']])$(field).value=task[key];
+  $('td').value=inputDateTime(task.due); $('tr').value=inputDateTime(task.reminder); $('taskFormTitle').textContent='编辑任务';
+  markDirty('taskForm'); $('taskForm').scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+async function saveTask(event) {
+  event.preventDefault();
+  try {
+    const id=+$('taskId').value,current=state.tasks.find(task=>task.id===id),record={title:$('tt').value.trim(),description:$('tx').value.trim(),course:$('tc').value.trim(),due:inputEpoch($('td').value),reminder:inputEpoch($('tr').value),type:+$('ty').value,status:current?.status??0,priority:+$('tp').value,repeat:+$('trepeat').value};
+    checkText(record.title,'任务标题',64,true); checkText(record.description,'说明',128); checkText(record.course,'科目',48);
+    if(record.repeat&&!record.due)throw Error('重复任务需要截止时间');
+    await manage('tasks',id?'update':'add',{...(id?{id}:{}),record}); newTask(); status('taskStatus','任务已保存');
+  } catch(error) { status('taskStatus',error.message,true); }
+}
+async function toggleTask(id,complete,expectedDue) {
+  try { await manage('tasks',complete?'complete':'reopen',{id,record:{expected_due:expectedDue??state.tasks.find(task=>task.id===id)?.due}}); toast(complete?'任务已完成':'已撤销完成'); }
+  catch(error) { toast(error.message); }
+}
+async function removeRecord(collection,id) {
+  if(!confirm('确认删除这条记录？'))return;
+  try { await manage(collection,'delete',{id}); toast('已删除'); }
+  catch(error) { toast(error.message); }
+}
+async function removeException(index) {
+  if(!confirm('确认删除这项课程变更？'))return;
+  try { await manage('course_exceptions','delete',{index}); }
+  catch(error) { toast(error.message); }
+}
+function alarmWeekMask() {
+  if($('alarmRepeat').value==='once')return 0;
+  let mask=0; document.querySelectorAll('#weekdayPicks input:checked').forEach(input=>mask|=1<<+input.value); return mask;
+}
+function updateAlarmRepeat() {
+  const mode=$('alarmRepeat').value,presets={workdays:62,weekend:65,daily:127};
+  $('alarmDateLabel').hidden=mode!=='once'; $('alarmWeekdays').hidden=mode==='once'; $('alarmDate').required=mode==='once';
+  if(mode in presets)document.querySelectorAll('#weekdayPicks input').forEach(input=>input.checked=!!(presets[mode]&(1<<+input.value)));
+  markDirty('alarmForm');
+}
+function newAlarm() {
+  $('alarmForm').reset(); $('alarmId').value=''; $('alarmDate').value=nextDate(dateKey()); $('alarmFormTitle').textContent='添加闹钟';
+  updateAlarmRepeat(); dirtyForms.delete('alarmForm'); status('alarmStatus','');
+}
+function editAlarm(id) {
+  const alarm=state.alarms.find(item=>item.id===id);
+  if(!alarm)return toast('闹钟已不存在');
+  $('alarmId').value=alarm.id; $('an').value=alarm.title; $('ay').value=alarm.type; $('at').value=mh(alarm.minute);
+  $('as').value=alarm.snooze; $('ag').checked=!!alarm.gradual; $('aenabled').checked=!!alarm.enabled;
+  $('alarmRepeat').value=alarm.weekdays?'custom':'once'; $('alarmDate').value=alarm.one_shot?dateKey(alarm.one_shot):dateKey();
+  updateAlarmRepeat(); document.querySelectorAll('#weekdayPicks input').forEach(input=>input.checked=!!(alarm.weekdays&(1<<+input.value)));
+  $('alarmFormTitle').textContent='编辑闹钟'; markDirty('alarmForm'); $('alarmForm').scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+function weekdaysText(mask) { return [1,2,3,4,5,6,0].filter(day=>mask&(1<<day)).map(day=>dayNames[day]).join('、'); }
+function renderAlarms() {
+  $('alarmTable').innerHTML=state.alarms.length?state.alarms.map(alarm=>`<article class="timeline-item"><div><span class="time">${mh(alarm.minute)}</span><span class="badge">${alarm.enabled?'已启用':'已停用'}</span><h4>${esc(alarm.title)}</h4><small>${alarm.weekdays?weekdaysText(alarm.weekdays):alarm.one_shot?`${dateKey(alarm.one_shot)} 一次性`:'一次性日期未设置'} · ${['普通','午休','考试'][alarm.type]}</small></div><div class="actions"><button onclick="toggleAlarm(${alarm.id})">${alarm.enabled?'停用':'启用'}</button><button onclick="editAlarm(${alarm.id})">编辑</button><button onclick="removeRecord('alarms',${alarm.id})">删除</button></div></article>`).join(''):empty('还没有闹钟');
+}
+async function saveAlarm(event) {
+  event.preventDefault();
+  try {
+    const id=+$('alarmId').value,minute=hm($('at').value),weekdays=alarmWeekMask(),record={title:$('an').value.trim(),minute,weekdays,one_shot:weekdays?0:dateEpoch($('alarmDate').value,$('at').value),snooze:integer($('as').value,'贪睡分钟',1,60),type:+$('ay').value,enabled:$('aenabled').checked,gradual:$('ag').checked};
+    checkText(record.title,'闹钟名称',48,true);
+    if($('alarmRepeat').value!=='once'&&!weekdays)throw Error('请至少选择一个星期');
+    if(!weekdays&&record.enabled&&record.one_shot<=Date.now()/1000)throw Error('一次性闹钟须选择未来日期与时间');
+    await manage('alarms',id?'update':'add',{...(id?{id}:{}),record}); newAlarm(); status('alarmStatus','闹钟已保存');
+  } catch(error) { status('alarmStatus',error.message,true); }
+}
+async function toggleAlarm(id) {
+  const alarm=state.alarms.find(item=>item.id===id); if(!alarm)return;
+  try {
+    if(!alarm.enabled&&!alarm.weekdays&&alarm.one_shot<=Date.now()/1000)throw Error('这次闹钟时间已过，请编辑日期后启用');
+    await manage('alarms','update',{id,record:{...alarm,enabled:!alarm.enabled}});
+  } catch(error) { toast(error.message); }
+}
+function renderCalendar() {
+  const rules=state.calendar_rules||[];
+  $('calendarTable').innerHTML=rules.length?rules.map(rule=>`<article class="timeline-item"><div><h4>${rule.type===0?'假期停课':'互换两天课表'}</h4><small>${dateKey(rule.start_date)}${rule.end_date!==rule.start_date?` 至 ${dateKey(rule.end_date)}`:''}${rule.type===1?` 与 ${dateKey(rule.source_date)} 互换`:''}</small></div><div class="actions"><button onclick="removeRecord('calendar_rules',${rule.id})">删除</button></div></article>`).join(''):empty('没有整日调课或假期');
+}
+async function saveCalendar(event) {
+  event.preventDefault();
+  try {
+    const type=+$('calendarType').value,record={type,start_date:dateEpoch($('calendarStart').value),end_date:dateEpoch($('calendarEnd').value),source_date:type===1?dateEpoch($('calendarSourceDate').value):0};
+    if(record.end_date<record.start_date)throw Error('结束日期不能早于起始日期');
+    if(type===1&&record.end_date!==record.start_date)throw Error('互换课表请把起止日期设为同一天');
+    if(type===1&&record.source_date===record.start_date)throw Error('请选择另一天来互换课表');
+    await manage('calendar_rules','add',{record}); status('calendarStatus','日期规则已保存');
+  } catch(error) { status('calendarStatus',error.message,true); }
+}
+async function saveException(event) {
+  event.preventDefault();
+  try {
+    const source=state.courses.find(course=>course.id===+$('ecid').value),type=+$('et').value,record={course_id:source?.id??0,course:source?.name??$('ecn').value.trim(),date:dateEpoch($('ed').value),weekday:source?.weekday??weekday($('ed').value),start_minute:hm($('es').value),end_minute:hm($('ee').value),type,room:$('er').value.trim(),enabled:true};
+    checkText(record.course,'课程名称',48,true); checkText(record.room,'教室',24);
+    if(type!==0&&record.end_minute<=record.start_minute)throw Error('结束时间须晚于开始时间');
+    if(type!==2&&!source)throw Error('停课或调课须选择原课程');
+    await manage('course_exceptions','add',{record}); status('exceptionStatus','单节变更已保存');
+  } catch(error) { status('exceptionStatus',error.message,true); }
+}
+function completionHtml() {
+  if(!state.focus.awaiting_completion)return '';
+  const pendingId=state.focus.pending_task_id,pendingDue=state.focus.pending_task_due,task=state.tasks.find(item=>item.id===pendingId);
+  return `<div class="completion"><h3>专注结束，作业完成了吗？</h3><p>${esc(task?.title||state.focus.subject)}</p><div class="actions"><button class="primary" onclick="resolveFocus(true,${pendingId},${pendingDue})">已完成作业</button><button onclick="resolveFocus(false,${pendingId},${pendingDue})">还没完成</button></div></div>`;
+}
+function renderFocus() {
+  const focus=state.focus,linked=state.tasks.find(task=>task.id===focus.task_id),remaining=Math.max(0,focus.remaining_seconds||0),label=['未开始','专注中','已暂停','休息中'][focus.status]||'未知';
+  $('focusState').innerHTML=`<span>${label} · ${esc(focus.subject)}</span>${linked?`<p>${esc(linked.title)}</p>`:''}<div class="focus-counter">${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}</div>`;
+  $('dashboardFocus').innerHTML=`<p>${label} · ${esc(focus.subject)}</p><p>剩余 ${Math.ceil(remaining/60)} 分钟</p>`;
+  const complete=completionHtml(); $('focusCompletion').innerHTML=complete; $('dashboardCompletion').innerHTML=complete;
+  $('subjectHistory').innerHTML=(focus.subject_history||[]).length?`<table><thead><tr><th>科目</th><th>投入时间</th><th>每日记录</th></tr></thead><tbody>${focus.subject_history.map(subject=>`<tr><td>${esc(subject.subject)}</td><td>${Math.floor(subject.seconds/60)} 分钟</td><td>${(subject.days||[]).filter(day=>day.day&&day.seconds).map(day=>`${dayKeyText(day.day)} ${Math.floor(day.seconds/60)} 分钟`).join('<br>')||'—'}</td></tr>`).join('')}</tbody></table>`:empty('开始专注后，这里会显示按科目的投入时间');
+  $('focusHistory').innerHTML=`<table><thead><tr><th>日期</th><th>分钟</th><th>轮次</th></tr></thead><tbody>${(focus.history||[]).filter(day=>day.day).map(day=>`<tr><td>${dayKeyText(day.day)}</td><td>${Math.floor(day.seconds/60)}</td><td>${day.cycles}</td></tr>`).join('')}</tbody></table>`;
+}
+function dayKeyText(key) {
+  const text=String(key);
+  if(text.length===8)return `${text.slice(0,4)}-${text.slice(4,6)}-${text.slice(6,8)}`;
+  const year=Math.floor(Number(key)/1000),day=Number(key)%1000;
+  return year>=1970&&year<=9999&&day>=0&&day<=365?new Date(Date.UTC(year,0,1)+day*86400000).toISOString().slice(0,10):'日期未知';
+}
+function chooseFocusTask() {
+  const task=state.tasks.find(item=>item.id===+$('focusTask').value);
+  $('fs').value=task?(task.course||'自主学习'):'自主学习';$('fs').readOnly=!!task;markDirty('focusForm');
+}
+async function startTaskFocus(id) {
+  const task=state.tasks.find(item=>item.id===id); if(!task)return;
+  show('pomodoro'); $('focusTask').value=String(id); chooseFocusTask(); await startCustomFocus();
+}
+async function startCustomFocus(event) {
+  event?.preventDefault();
+  try {
+    if(state.focus.awaiting_completion)throw Error('请先确认上一轮作业是否完成');
+    if(state.focus.status!==0)throw Error('请先结束当前专注，再开始新的一轮');
+    const record={task_id:+$('focusTask').value,subject:$('fs').value.trim(),work_minutes:integer($('fw').value,'专注分钟',1,180),break_minutes:integer($('fb').value,'休息分钟',1,60)};
+    checkText(record.subject,'科目',48,true);
+    await manage('focus','start',{record}); dirtyForms.delete('focusForm'); status('focusStatus','专注已开始');
+  } catch(error) { status('focusStatus',error.message,true); }
+}
+async function resolveFocus(completed,taskId,expectedDue) {
+  try { await manage('focus','resolve',{record:{completed,task_id:taskId,expected_due:expectedDue}}); toast(completed?'已标记作业完成':'作业保持未完成'); }
+  catch(error) { toast(error.message); }
+}
+function editing(formId) { return dirtyForms.has(formId) || $(formId).contains(document.activeElement); }
+function syncForms() {
+  if(!editing('semesterForm')&&state.semester) {
+    $('semesterStart').value=dateKey(state.semester.start);$('semesterEnd').value=dateKey(state.semester.end);
+    $('semesterWeeks').value=state.semester.weeks;
+  }
+  if(!editing('settingsForm')) {
+    const settings=state.settings;
+    for(const [field,key] of [['sdn','device_name'],['sv','volume'],['sws','wifi_ssid'],['swp','wifi_password'],['sweb','web_password']])$(field).value=settings[key];
+    $('sqs').value=mh(settings.quiet_start); $('sqe').value=mh(settings.quiet_end);
+    $('smuted').checked=!!settings.muted; $('sdnd').checked=!!settings.do_not_disturb;
+  }
+  if(!editing('focusForm')) {
+    $('fs').value=state.focus.subject||'自主学习'; $('fw').value=state.focus.work_minutes; $('fb').value=state.focus.break_minutes;
+  }
+  if(!dirtyForms.has('json') && document.activeElement!==$('json'))$('json').value=JSON.stringify(state,null,2);
+}
+async function saveSemester(event) {
+  event.preventDefault();
+  try {
+    const record={start:dateEpoch($('semesterStart').value),end:dateEpoch($('semesterEnd').value,'23:59'),weeks:integer($('semesterWeeks').value,'总周数',1,32)};
+    if(record.end<=record.start)throw Error('学期结束日期须晚于开始日期');
+    await manage('semester','update',{record});dirtyForms.delete('semesterForm');status('semesterStatus','学期已保存');
+  } catch(error) { status('semesterStatus',error.message,true); }
+}
+async function saveSettings(event) {
+  event.preventDefault();
+  try {
+    const record={device_name:$('sdn').value.trim(),volume:+$('sv').value,quiet_start:hm($('sqs').value),quiet_end:hm($('sqe').value),muted:$('smuted').checked,do_not_disturb:$('sdnd').checked,wifi_ssid:$('sws').value,wifi_password:$('swp').value,web_password:$('sweb').value};
+    checkText(record.device_name,'设备名称',32,true); checkText(record.wifi_ssid,'Wi-Fi SSID',33);
+    checkText(record.wifi_password,'Wi-Fi 密码',65); checkText(record.web_password,'热点密码',33,true);
+    if(record.web_password.length<12)throw Error('热点密码至少需要 12 位');
+    await manage('settings','update',{record}); dirtyForms.delete('settingsForm'); status('settingsStatus','设置已保存');
+  } catch(error) { status('settingsStatus',error.message,true); }
+}
+async function loadDaily() {
+  try {
+    const daily=await(await api('/api/daily')).json();
+    $('dailyCards').innerHTML=`<div class="card"><h3>每日金句</h3><p>${esc(daily.quote)}</p><small>${esc(daily.quote_source)}</small></div><div class="card"><h3>${esc(daily.poem_title)}</h3><p>${esc(daily.poem)}</p><small>${esc(daily.poem_author)}</small></div><div class="card"><h3>英语好句</h3><p lang="en">${esc(daily.english)}</p><small>${esc(daily.english_author)}</small><hr><p>${esc(daily.translation)}</p></div>`;
+  } catch(error) { $('dailyCards').innerHTML=empty(`缓存读取失败：${error.message}`); }
+}
+async function refreshDaily() { await action('refresh_daily'); toast('连接互联网后将更新内容'); setTimeout(loadDaily,2500); }
+async function loadAudio() {
+  try {
+    const list=await(await api('/api/audio')).json();
+    $('audioList').innerHTML=list.length?`<table><thead><tr><th>文件</th><th>格式 / 大小</th><th>操作</th></tr></thead><tbody>${list.map(file=>`<tr><td>${esc(file.name)}</td><td>${esc(file.format)} · ${Math.ceil(file.size/1024)} KB</td><td><button data-file="${esc(file.name)}" onclick="action('audio_play',{file:this.dataset.file})">播放</button></td></tr>`).join('')}</tbody></table>`:empty('SD 卡音频目录为空');
+  } catch(error) { toast(error.message); }
+}
+function downloadText(text,filename,type) {
+  const url=URL.createObjectURL(new Blob([text],{type})),anchor=document.createElement('a');
+  anchor.href=url; anchor.download=filename; anchor.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function downloadJson() { if(state)downloadText(JSON.stringify(state,null,2),'dormhub-backup.json','application/json'); }
+function resetBackupText() { if(state){$('json').value=JSON.stringify(state,null,2);dirtyForms.delete('json');} }
+async function importJson() {
+  try {
+    const candidate=JSON.parse($('json').value);
+    if(!confirm('完整恢复会替换课表、任务、闹钟和设置，确认恢复？'))return;
+    await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(candidate)});
+    dirtyForms.delete('json'); await refresh(); toast('完整数据已恢复');
+  } catch(error) { toast(`恢复失败：${error.message}`); }
+}
+// RFC 4180 quoting also covers tab-separated cells pasted from Excel.
+// Each row retains its physical source line for actionable validation errors.
+function parseDelimited(text) {
+  text=String(text).replace(/^\uFEFF/,'');
+  let quoted=false,delimiter=',';
+  for(let index=0;index<text.length;index++) {
+    const char=text[index]; if(char==='"')quoted=!quoted;
+    if(!quoted&&char==='\t'){delimiter='\t';break;}
+    if(!quoted&&(char==='\n'||char==='\r'))break;
+  }
+  const rows=[]; let fields=[],field='',inQuote=false,closedQuote=false,line=1,rowLine=1;
+  const finish=()=>{fields.push(field);if(fields.some(value=>value.trim()!==''))rows.push({line:rowLine,fields});fields=[];field='';closedQuote=false;};
+  for(let index=0;index<text.length;index++) {
+    const char=text[index];
+    if(inQuote) {
+      if(char==='"') { if(text[index+1]==='"'){field+='"';index++;}else{inQuote=false;closedQuote=true;} }
+      else { field+=char; if(char==='\n'||(char==='\r'&&text[index+1]!=='\n'))line++; }
+      continue;
+    }
+    if(char==='"') { if(field!==''||closedQuote)throw Error(`第 ${line} 行：引号只能出现在单元格开头`);inQuote=true;continue; }
+    if(char===delimiter) { fields.push(field);field='';closedQuote=false;continue; }
+    if(char==='\n'||char==='\r') { if(char==='\r'&&text[index+1]==='\n')index++;finish();line++;rowLine=line;continue; }
+    if(closedQuote) { if(char===' '||char==='\t')continue;throw Error(`第 ${line} 行：结束引号后只能有分隔符`); }
+    field+=char;
+  }
+  if(inQuote)throw Error(`第 ${rowLine} 行：引号未闭合`);
+  finish(); return rows;
+}
+const columnAliases={name:['课程','课程名称','科目','name','course'],weekday:['星期','星期几','weekday','day'],start:['开始','开始时间','start','start_minute'],end:['结束','结束时间','end','end_minute'],room:['教室','地点','room'],teacher:['教师','老师','teacher'],weeks:['周次','weeks'],first:['起始周','开始周','first_week','week_start'],last:['结束周','last_week','week_end'],parity:['单双周','parity'],remind:['提醒分钟','课前提醒','课前提醒分钟','remind_minutes'],enabled:['启用','enabled']};
+function parseWeekday(value) {
+  const normalized=String(value).trim().replace(/^星期/,'周');
+  if(/^\d$/.test(normalized)&&+normalized<=6)return +normalized;
+  const map={'周日':0,'周天':0,'周一':1,'周二':2,'周三':3,'周四':4,'周五':5,'周六':6};
+  if(normalized in map)return map[normalized];
+  throw Error('星期须为 0–6 或周一等文字');
+}
+function parseCsvTime(value) { return /^\d+$/.test(value)?integer(value,'分钟',0,1439):hm(value); }
+function validateCourse(course) {
+  checkText(course.name,'课程名称',48,true); checkText(course.room,'教室',24); checkText(course.teacher,'教师',32);
+  if(course.end_minute<=course.start_minute)throw Error('结束时间须晚于开始时间');
+}
+function parseCourseImport(text,existingCount=0,replace=false) {
+  const result={records:[],errors:[],lines:[]}; let rows;
+  try { rows=parseDelimited(text); } catch(error) { result.errors.push(error.message);return result; }
+  if(rows.length<2){result.errors.push('请包含表头与至少一行课程');return result;}
+  const header=rows[0].fields.map(value=>value.trim().toLowerCase()),columns={};
+  for(const [key,aliases] of Object.entries(columnAliases)) {
+    const matches=header.map((value,index)=>aliases.includes(value)?index:-1).filter(index=>index>=0);
+    if(matches.length>1)result.errors.push(`表头“${aliases[0]}”重复`);
+    if(matches.length)columns[key]=matches[0];
+  }
+  for(const key of ['name','weekday','start','end'])if(!(key in columns))result.errors.push(`缺少表头“${columnAliases[key][0]}”`);
+  if(result.errors.length)return result;
+  for(const row of rows.slice(1)) {
+    try {
+      if(row.fields.length!==header.length)throw Error(`应有 ${header.length} 列，实际 ${row.fields.length} 列`);
+      const value=(key,fallback='')=>key in columns?row.fields[columns[key]].trim()||fallback:fallback;
+      const first=integer(value('first','1'),'起始周',1,32),last=integer(value('last','18'),'结束周',1,32);
+      const parityValue=value('parity','每周'),parityMap={'每周':0,'单周':1,'双周':2,'0':0,'1':1,'2':2},enabledValue=value('enabled','true').toLowerCase();
+      if(!(parityValue in parityMap))throw Error('单双周须为每周、单周、双周或 0–2');
+      if(!['true','false','1','0','是','否'].includes(enabledValue))throw Error('启用须为 true / false 或是 / 否');
+      const record={name:value('name'),room:value('room'),teacher:value('teacher'),weekday:parseWeekday(value('weekday')),start_minute:parseCsvTime(value('start')),end_minute:parseCsvTime(value('end')),week_mask:parseWeeks(value('weeks',`${first}-${last}`)),parity:parityMap[parityValue],remind_minutes:integer(value('remind','20'),'提醒分钟',0,180),enabled:['true','1','是'].includes(enabledValue)};
+      validateCourse(record);result.records.push(record);result.lines.push(row.line);
+    } catch(error) { result.errors.push(`第 ${row.line} 行：${error.message}`); }
+  }
+  const total=(replace?0:existingCount)+result.records.length;
+  if(total>limits.courses)result.errors.push(`课程容量为 ${limits.courses} 节，导入后将有 ${total} 节`);
+  return result;
+}
+function invalidatePreview() { importPreview=null; $('applyCourses').disabled=true; $('coursePreview').innerHTML=''; }
+async function readCourseCsv(event) {
+  const file=event.target.files[0];if(!file)return;
+  try { if(file.size>256*1024)throw Error('表格文件不能超过 256 KB');$('coursePaste').value=await file.text();invalidatePreview(); }
+  catch(error) { toast(error.message); }
+}
+function previewCourses() {
+  if(!state)return toast('请先连接设备');
+  const replace=$('importMode').value==='replace';
+  importPreview=parseCourseImport($('coursePaste').value,state.courses.length,replace);
+  importPreview.source=$('coursePaste').value;importPreview.replace=replace;
+  const preview=importPreview;
+  $('applyCourses').disabled=preview.errors.length>0||preview.records.length===0;
+  $('coursePreview').innerHTML=`<p>${preview.records.length} 行有效课程${preview.errors.length?`，${preview.errors.length} 项错误（修正后才能导入）`:'，校验通过'}</p>${preview.errors.length?`<div class="error-list">${preview.errors.map(error=>`<p>${esc(error)}</p>`).join('')}</div>`:''}${preview.records.length?`<div class="table-wrap"><table><thead><tr><th>原始行</th><th>课程</th><th>安排</th><th>周次</th><th>教室 / 教师</th></tr></thead><tbody>${preview.records.map((course,index)=>`<tr><td>${preview.lines[index]}</td><td>${esc(course.name)}</td><td>${dayNames[course.weekday]} ${mh(course.start_minute)}–${mh(course.end_minute)}</td><td>${maskToWeeks(course.week_mask)} · ${['每周','单周','双周'][course.parity]}</td><td>${esc([course.room,course.teacher].filter(Boolean).join(' · '))}</td></tr>`).join('')}</tbody></table></div>`:''}`;
+}
+async function applyCourseImport() {
+  if(!importPreview||importPreview.errors.length||!importPreview.records.length)return;
+  try {
+    if(importPreview.source!==$('coursePaste').value||importPreview.replace!==($('importMode').value==='replace'))throw Error('表格已修改，请重新预览');
+    const checked=parseCourseImport(importPreview.source,state.courses.length,importPreview.replace);
+    if(checked.errors.length)throw Error(checked.errors.join('；'));
+    if(importPreview.replace&&!confirm(`确认用这 ${checked.records.length} 节课程替换现有全部课程，并清除原课表的单节变更？`))return;
+    await manage('courses','batch',{records:checked.records,replace:importPreview.replace});invalidatePreview();toast('课程导入成功');
+  } catch(error) { toast(error.message); }
+}
+function downloadCourseTemplate() { downloadText('\uFEFF课程,星期,开始,结束,教室,教师,起始周,结束周,单双周,提醒分钟\r\n','dormhub-course-template.csv','text/csv;charset=utf-8'); }
+function initialize() {
+  $('nav').innerHTML=pages.map(([id,label])=>`<button data-page="${id}" aria-current="${id===activePage?'page':'false'}" onclick="show('${id}')">${label}</button>`).join('');
+  $('weekdayPicks').innerHTML=[1,2,3,4,5,6,0].map(day=>`<label><input type="checkbox" value="${day}">${dayNames[day]}</label>`).join('');
+  $('scheduleDate').value=dateKey();$('calendarStart').value=dateKey();$('calendarEnd').value=dateKey();$('ed').value=dateKey();newAlarm();
+  document.querySelectorAll('form').forEach(form=>form.addEventListener('input',()=>markDirty(form.id)));
+  document.querySelectorAll('form').forEach(form=>form.addEventListener('change',()=>markDirty(form.id)));
+  $('json').addEventListener('input',()=>markDirty('json'));refresh();
+  setInterval(()=>{if(!document.hidden&&!mutationPending)refresh(true);},10000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true);});
+}
+if(typeof window!=='undefined'&&!window.DORMHUB_TEST)initialize();
+</script>
+</body>
+</html>

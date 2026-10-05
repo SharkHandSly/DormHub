@@ -38,6 +38,9 @@ jobs:
       - name: Run host-side domain regression tests
         run: ./scripts/run-host-tests.sh
 
+      - name: Run management page regression tests
+        run: node --test tests/web/manage.test.cjs
+
       - name: Run NTP clock regression tests
         run: ./scripts/run-time-tests.sh
 
