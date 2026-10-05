@@ -1,4 +1,5 @@
 #include "dormhub/audio.hpp"
+#include "dormhub/audio_transport.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -34,11 +35,84 @@ esp_codec_dev_handle_t s_record;
 std::atomic_bool s_alarm{false};
 std::atomic_bool s_microphone{false};
 std::atomic_bool s_file_playback{false};
-std::atomic_bool s_stop_playback{false};
 std::atomic_bool s_available{false};
 SemaphoreHandle_t s_playback_mutex;
 int16_t* s_alarm_tone;
 constexpr size_t kAlarmFrames = 1600;
+
+// Transport state for file playback. The ordering rules live in
+// audio_transport.hpp so the host tests can pin them; this file only guards
+// them for concurrent access. The old design used a single "stop requested"
+// bool that every new play() cleared after opening its file, so a stop arriving
+// while that open was in flight was discarded and the item played anyway.
+SemaphoreHandle_t s_transport_mutex;
+Transport s_transport;
+std::atomic<uint32_t> s_elapsed_seconds{0};
+std::atomic<uint32_t> s_total_seconds{0};
+// Guards s_current_name against the player task and the web handlers that
+// read it for the status endpoint.
+char s_current_name[kPlaybackNameCapacity]{};
+
+bool transport_lock(TickType_t timeout = pdMS_TO_TICKS(1000)) {
+    return s_transport_mutex != nullptr &&
+           xSemaphoreTake(s_transport_mutex, timeout) == pdTRUE;
+}
+
+void transport_unlock() { xSemaphoreGive(s_transport_mutex); }
+
+uint32_t publish_begin() {
+    if (!transport_lock()) return 0;
+    const uint32_t ticket = s_transport.begin();
+    transport_unlock();
+    return ticket;
+}
+
+bool publish_cancelled(uint32_t ticket) {
+    if (!transport_lock()) return true;
+    const bool cancelled = s_transport.cancelled(ticket);
+    transport_unlock();
+    return cancelled;
+}
+
+uint32_t take_seek_target() {
+    if (!transport_lock()) return Transport::kNoSeek;
+    const uint32_t target = s_transport.take_seek();
+    transport_unlock();
+    return target;
+}
+
+bool transport_paused() {
+    if (!transport_lock()) return false;
+    const bool paused = s_transport.paused();
+    transport_unlock();
+    return paused;
+}
+
+void publish_transport_state(PlaybackState state, const char* name,
+                             uint32_t total_seconds) {
+    if (transport_lock()) {
+        s_transport.set_position(0, total_seconds);
+        if (state == PlaybackState::kIdle || name == nullptr) {
+            s_current_name[0] = '\0';
+        } else {
+            std::snprintf(s_current_name, sizeof(s_current_name), "%s", name);
+        }
+        transport_unlock();
+    }
+    s_total_seconds = total_seconds;
+    s_elapsed_seconds = 0;
+    (void)state;
+}
+
+PlaybackState read_transport_state() {
+    if (!s_file_playback.load()) return PlaybackState::kIdle;
+    bool paused = false;
+    if (transport_lock()) {
+        paused = s_transport.paused();
+        transport_unlock();
+    }
+    return paused ? PlaybackState::kPaused : PlaybackState::kPlaying;
+}
 
 esp_codec_dev_sample_info_t default_audio_info() {
     return {.bits_per_sample = 16, .channel = 2, .channel_mask = 0,
@@ -199,14 +273,22 @@ void close_audio_file(FILE* file) {
 
 class PlaybackReservation final {
 public:
-    PlaybackReservation() {
+    // The generation is captured before the claim, so a stop that lands while
+    // the caller is still opening its file is seen as "cancelled" rather than
+    // being lost; the caller then unwinds instead of playing.
+    PlaybackReservation() : ticket_(publish_begin()) {
         bool expected = false;
         acquired_ = s_file_playback.compare_exchange_strong(expected, true);
+        cancelled_ = !acquired_ || publish_cancelled(ticket_);
     }
     ~PlaybackReservation() { if (acquired_) s_file_playback = false; }
     bool acquired() const { return acquired_; }
+    bool cancelled() const { return cancelled_ || publish_cancelled(ticket_); }
+    uint32_t ticket() const { return ticket_; }
 private:
     bool acquired_{};
+    bool cancelled_{};
+    uint32_t ticket_;
 };
 
 }  // namespace
@@ -214,6 +296,8 @@ private:
 esp_err_t initialize() {
     s_playback_mutex = xSemaphoreCreateMutex();
     if (s_playback_mutex == nullptr) return ESP_ERR_NO_MEM;
+    s_transport_mutex = xSemaphoreCreateMutex();
+    if (s_transport_mutex == nullptr) return ESP_ERR_NO_MEM;
     set_codec_board_type("S3_RLCD_4_2");
     codec_init_cfg_t config{
         .in_mode = CODEC_I2S_MODE_STD,
@@ -276,6 +360,19 @@ esp_err_t apply_settings() {
 void set_alarm(bool active) { s_alarm = active; }
 bool alarm_active() { return s_alarm; }
 
+PlaybackStatus playback_status() {
+    PlaybackStatus status{};
+    status.state = read_transport_state();
+    status.elapsed_seconds = s_elapsed_seconds.load();
+    status.total_seconds = s_total_seconds.load();
+    status.volume_percent = static_cast<uint8_t>(configured_volume());
+    if (transport_lock()) {
+        std::snprintf(status.name, sizeof(status.name), "%s", s_current_name);
+        transport_unlock();
+    }
+    return status;
+}
+
 esp_err_t play_wav(const char* relative_path) {
     if (!s_available || s_microphone || s_alarm || relative_path == nullptr ||
         std::strstr(relative_path, "..") != nullptr)
@@ -298,16 +395,32 @@ esp_err_t play_wav(const char* relative_path) {
         std::fclose(file); board::sd_unlock(); return ESP_FAIL;
     }
     bool data_found = false;
+    uint32_t data_bytes = 0;
     while (!data_found) {
         char id[4]{};
         uint32_t chunk_size = 0;
         if (std::fread(id, 1, sizeof(id), file) != sizeof(id) ||
             std::fread(&chunk_size, 1, sizeof(chunk_size), file) != sizeof(chunk_size)) break;
-        if (std::memcmp(id, "data", 4) == 0) data_found = true;
+        if (std::memcmp(id, "data", 4) == 0) { data_found = true; data_bytes = chunk_size; }
         else if (std::fseek(file, chunk_size + (chunk_size & 1U), SEEK_CUR) != 0) break;
     }
     if (!data_found) { std::fclose(file); board::sd_unlock(); return ESP_ERR_INVALID_RESPONSE; }
     board::sd_unlock();
+    const uint32_t bytes_per_second =
+        header.byte_rate != 0 ? header.byte_rate
+                              : header.sample_rate * header.channels * 2U;
+    // Duration and seek bounds come from the data chunk, not header.size: the
+    // RIFF size also covers the header, which would overstate the track length.
+    if (bytes_per_second != 0 && header.size > 8 && data_bytes > header.size - 8) {
+        data_bytes = header.size - 8;
+    }
+    const uint32_t wav_total_seconds =
+        bytes_per_second == 0 ? 0 : data_bytes / bytes_per_second;
+    // The loop reads straight from the end of the header scan, so remembering
+    // that offset lets a seek jump anywhere in the data chunk with fseek.
+    const long data_offset = std::ftell(file);
+    const uint32_t wav_data_bytes = data_bytes;
+    publish_transport_state(PlaybackState::kPlaying, relative_path, wav_total_seconds);
     esp_codec_dev_sample_info_t info{
         .bits_per_sample = 16, .channel = static_cast<uint8_t>(header.channels),
         .channel_mask = 0, .sample_rate = header.sample_rate, .mclk_multiple = 0,
@@ -324,10 +437,32 @@ esp_err_t play_wav(const char* relative_path) {
         close_audio_file(file); return ESP_FAIL;
     }
     unlock_playback();
-    s_stop_playback = false;
     esp_err_t playback_result = ESP_OK;
     uint8_t buffer[2048];
-    while (!s_alarm && !s_stop_playback) {
+    uint32_t played_seconds = 0;
+    uint32_t played_bytes = 0;
+    while (!s_alarm && !reservation.cancelled()) {
+        // Pause holds the loop without unwinding; the codec is simply not fed,
+        // so no sample is lost and resume continues from the same position.
+        if (transport_paused()) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        const uint32_t seek_target = take_seek_target();
+        if (seek_target != Transport::kNoSeek && bytes_per_second != 0) {
+            const uint32_t clamped = clamp_seek_seconds(seek_target, wav_total_seconds);
+            uint64_t byte_target = static_cast<uint64_t>(clamped) * bytes_per_second;
+            byte_target -= byte_target % (header.channels * 2U);
+            if (wav_data_bytes != 0) byte_target = std::min<uint64_t>(byte_target, wav_data_bytes);
+            if (board::sd_lock(2000) == ESP_OK) {
+                const int moved = std::fseek(file, data_offset + static_cast<long>(byte_target), SEEK_SET);
+                board::sd_unlock();
+                if (moved != 0) { playback_result = ESP_FAIL; break; }
+                played_bytes = static_cast<uint32_t>(byte_target);
+                played_seconds = static_cast<uint32_t>(byte_target / bytes_per_second);
+                s_elapsed_seconds = played_seconds;
+            }
+        }
         if (board::sd_lock(2000) != ESP_OK) {
             playback_result = ESP_ERR_TIMEOUT;
             break;
@@ -343,8 +478,17 @@ esp_err_t play_wav(const char* relative_path) {
         const bool ok = esp_codec_dev_write(s_playback, buffer, read) == ESP_CODEC_DEV_OK;
         unlock_playback();
         if (!ok) { playback_result = ESP_FAIL; break; }
+        played_bytes += static_cast<uint32_t>(read);
+        if (bytes_per_second != 0) {
+            const uint32_t elapsed = played_bytes / bytes_per_second;
+            if (elapsed != played_seconds) {
+                played_seconds = elapsed;
+                s_elapsed_seconds = elapsed;
+            }
+        }
     }
     close_audio_file(file);
+    publish_transport_state(PlaybackState::kIdle, nullptr, 0);
     if (!lock_playback()) return ESP_ERR_TIMEOUT;
     if (esp_codec_dev_close(s_playback) != ESP_CODEC_DEV_OK) playback_result = ESP_FAIL;
     const esp_err_t result = restore_default_playback_locked() ? ESP_OK : ESP_FAIL;
@@ -393,6 +537,12 @@ esp_err_t play_mp3(const char* relative_path) {
         .bits_per_sample = 16, .channel = static_cast<uint8_t>(decoder->channels),
         .channel_mask = 0, .sample_rate = decoder->sampleRate, .mclk_multiple = 0,
     };
+    const drmp3_uint64 total_frames = drmp3_get_pcm_frame_count(decoder.get());
+    const uint32_t total_seconds =
+        (total_frames == 0 || total_frames == DRMP3_UINT64_MAX || decoder->sampleRate == 0)
+            ? 0
+            : static_cast<uint32_t>(total_frames / decoder->sampleRate);
+    publish_transport_state(PlaybackState::kPlaying, relative_path, total_seconds);
     if (!lock_playback()) {
         drmp3_uninit(decoder.get());
         close_audio_file(source.file);
@@ -413,9 +563,25 @@ esp_err_t play_mp3(const char* relative_path) {
         return ESP_FAIL;
     }
     unlock_playback();
-    s_stop_playback = false;
     esp_err_t playback_result = ESP_OK;
-    while (!s_alarm && !s_stop_playback) {
+    drmp3_uint64 frames_played = 0;
+    while (!s_alarm && !reservation.cancelled()) {
+        if (transport_paused()) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        const uint32_t seek_target = take_seek_target();
+        if (seek_target != Transport::kNoSeek && decoder->sampleRate != 0) {
+            const uint32_t clamped = clamp_seek_seconds(seek_target, total_seconds);
+            const drmp3_uint64 frame_target =
+                static_cast<drmp3_uint64>(clamped) * decoder->sampleRate;
+            if (!drmp3_seek_to_pcm_frame(decoder.get(), frame_target)) {
+                playback_result = ESP_FAIL;
+                break;
+            }
+            frames_played = frame_target;
+            s_elapsed_seconds = clamped;
+        }
         const drmp3_uint64 frames = drmp3_read_pcm_frames_s16(decoder.get(), 1152, pcm.get());
         if (frames == 0) {
             if (source.error != ESP_OK) playback_result = source.error;
@@ -426,9 +592,15 @@ esp_err_t play_mp3(const char* relative_path) {
                 static_cast<int>(frames * decoder->channels * sizeof(int16_t))) == ESP_CODEC_DEV_OK;
         unlock_playback();
         if (!ok) { playback_result = ESP_FAIL; break; }
+        frames_played += frames;
+        if (decoder->sampleRate != 0) {
+            const uint32_t elapsed = static_cast<uint32_t>(frames_played / decoder->sampleRate);
+            if (elapsed != s_elapsed_seconds.load()) s_elapsed_seconds = elapsed;
+        }
     }
     drmp3_uninit(decoder.get());
     close_audio_file(source.file);
+    publish_transport_state(PlaybackState::kIdle, nullptr, 0);
     if (!lock_playback()) return ESP_ERR_TIMEOUT;
     if (esp_codec_dev_close(s_playback) != ESP_CODEC_DEV_OK) playback_result = ESP_FAIL;
     const esp_err_t result = restore_default_playback_locked() ? ESP_OK : ESP_FAIL;
@@ -436,7 +608,32 @@ esp_err_t play_mp3(const char* relative_path) {
     return playback_result != ESP_OK ? playback_result : result;
 }
 
-void stop_playback() { s_stop_playback = true; }
+void stop_playback() {
+    if (transport_lock()) {
+        s_transport.stop();
+        transport_unlock();
+    }
+}
+void pause_playback() {
+    if (!s_file_playback.load()) return;
+    if (transport_lock()) {
+        s_transport.pause();
+        transport_unlock();
+    }
+}
+void resume_playback() {
+    if (transport_lock()) {
+        s_transport.resume();
+        transport_unlock();
+    }
+}
+void seek_playback(uint32_t seconds) {
+    if (!s_file_playback.load()) return;
+    if (transport_lock()) {
+        s_transport.seek(seconds);
+        transport_unlock();
+    }
+}
 bool playback_active() { return s_file_playback; }
 
 esp_err_t begin_capture() {

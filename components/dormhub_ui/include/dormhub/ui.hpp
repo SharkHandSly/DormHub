@@ -114,6 +114,12 @@ struct DashboardState {
     char reader_file[128];
     char reader_excerpt[384];
     uint32_t reader_offset;
+    // Now-playing readout for the settings page. Kept as plain fields so the UI
+    // component stays free of an audio dependency.
+    char playback_name[96];
+    uint32_t playback_elapsed_seconds;
+    uint32_t playback_total_seconds;
+    uint8_t playback_state;
     uint8_t volume_percent;
     bool muted;
     bool do_not_disturb;

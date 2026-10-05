@@ -31,6 +31,11 @@ RLCD_TEST_STORAGE="$test_storage" "$test_binary"
 RLCD_TEST_STORAGE="$test_storage" "$test_binary"
 
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
+    -Icomponents/dormhub_audio/include \
+    tests/runtime/audio_transport_test.cpp -o "$test_binary"
+"$test_binary"
+
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
     -Icomponents/board_support/include \
     tests/runtime/shtc3_test.cpp components/board_support/shtc3.cpp \
     -o "$test_binary"

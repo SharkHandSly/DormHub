@@ -32,6 +32,8 @@ function send(response, status, body, type = 'application/json; charset=utf-8') 
   response.writeHead(status, {'Content-Type': type, 'Cache-Control': 'no-store'});
   response.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
+let audioStatus = {state: 'idle', file: '', elapsed: 0, total: 0, volume: 60, supported: true};
+const audioTracks = {'测试音频：晨间曲.mp3': 214, '测试音频：提示音.wav': 6};
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   if (url.pathname === '/') return send(response, 200, previewHtml(), 'text/html; charset=utf-8');
@@ -43,7 +45,12 @@ const server = http.createServer(async (request, response) => {
     return send(response, 200, {date, week: 6, courses: data.courses.map(item => occurrence(item, date)),
       current: null, tomorrow: data.courses.map(item => occurrence(item, key(epoch(date) + 86400)))});
   }
-  if (url.pathname === '/api/audio') return send(response, 200, []);
+  if (url.pathname === '/api/audio') return send(response, 200, [
+    {name: '测试音频：晨间曲.mp3', size: 3145728, format: 'MP3'},
+    {name: '测试音频：提示音.wav', size: 262144, format: 'WAV'}]);
+  // Mirrors the firmware status shape so the page's player can be exercised
+  // without a device; playback state is simulated from the action calls below.
+  if (url.pathname === '/api/audio/status') return send(response, 200, audioStatus);
   if (url.pathname === '/api/daily') return send(response, 200, {quote: '测试预览内容', quote_source: '测试数据',
     poem_title: '测试预览', poem: '此处用于检查每日内容排版。', poem_author: '测试数据', english: 'Preview content.', english_author: 'Test fixture', translation: '预览内容。'});
   if (url.pathname === '/api/manage' && request.method === 'POST') {
@@ -72,6 +79,16 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === '/api/action' && request.method === 'POST') {
     let body = ''; for await (const part of request) body += part;
     const action = JSON.parse(body).action;
+    const file = JSON.parse(body).file;
+    if (action === 'audio_play' && audioTracks[file]) {
+      audioStatus = {state: 'playing', file, elapsed: 0, total: audioTracks[file], volume: 60, supported: true};
+    }
+    if (action === 'audio_pause' && audioStatus.state === 'playing') audioStatus.state = 'paused';
+    if (action === 'audio_resume' && audioStatus.state === 'paused') audioStatus.state = 'playing';
+    if (action === 'audio_stop') audioStatus = {...audioStatus, state: 'idle', file: '', elapsed: 0, total: 0};
+    if (action === 'audio_seek' && audioStatus.state !== 'idle') {
+      audioStatus.elapsed = Math.min(audioStatus.total, Number(JSON.parse(body).seconds) || 0);
+    }
     if (action === 'focus_stop') {
       data.focus.status=0;
       if (data.focus.task_id) Object.assign(data.focus,{awaiting_completion:true,pending_task_id:data.focus.task_id,

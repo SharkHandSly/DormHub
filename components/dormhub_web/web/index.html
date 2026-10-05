@@ -10,7 +10,7 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;ba
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px max(20px,calc((100vw - 1160px)/2));background:var(--white);border-bottom:1px solid var(--ink)}header b{font-size:26px;font-weight:600;letter-spacing:-1px}#conn{font-size:13px;color:var(--muted)}nav{display:flex;gap:0;overflow:auto;background:var(--white);border-bottom:1px solid var(--line);padding:0 max(20px,calc((100vw - 1160px)/2));scrollbar-width:thin}nav button{white-space:nowrap;border:0;border-right:1px solid var(--line);padding:12px 18px}nav button[aria-current=page]{background:var(--accent);color:var(--white)}
 main{max-width:1160px;margin:auto;padding:28px 20px 70px}.page{display:none}.page.active{display:block}h2{font-size:34px;line-height:1.15;letter-spacing:-1px;font-weight:500;margin:0 0 20px}h3{font-size:20px;font-weight:500;margin:0 0 14px}p{margin:10px 0}.muted,small{color:var(--muted)}small{font-size:12px}a{color:var(--accent)}.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:20px}.section-head h2{margin:0}.toolbar,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.toolbar{margin:14px 0}.toolbar input,.toolbar select{width:auto}.toolbar button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line);margin-bottom:25px}.stat{background:var(--white);padding:16px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.stat strong{display:block;font-size:38px;font-weight:500;line-height:1.2;margin-top:12px;color:var(--accent)}.split{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr);gap:24px}.panel{background:var(--white);border:1px solid var(--line);padding:20px;margin-bottom:22px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:15px 0}.form-grid label{display:grid;gap:5px;font-size:13px}.form-grid .wide{grid-column:1/-1}.check-label{display:flex!important;align-items:center;gap:8px!important;min-height:32px}.weekday-picks{display:flex;gap:12px;flex-wrap:wrap}.weekday-picks label{display:flex;gap:5px;align-items:center}.form-status{min-height:22px;font-size:13px;color:var(--accent);margin-top:8px}.empty{padding:22px 0;color:var(--muted);border-top:1px solid var(--line)}
-.timeline-group{display:grid;grid-template-columns:90px minmax(0,1fr);border-top:1px solid var(--line);margin-bottom:16px}.date-mark{padding:15px 8px 0 0;font-size:13px;color:var(--muted)}.date-mark strong{display:block;font-size:29px;line-height:1.1;font-weight:500;color:var(--ink)}.timeline-item{padding:14px 0 14px 16px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:10px}.timeline-item.current{border-left:4px solid var(--accent);padding-left:13px;background:var(--white)}.timeline-item h4{font-size:17px;font-weight:500;margin:2px 0}.timeline-item .time{color:var(--accent);font-size:13px}.timeline-item.done h4{text-decoration:line-through;color:var(--muted)}.timeline-item .actions{justify-content:flex-end;align-content:center}.timeline-item .actions button{padding:6px 10px;font-size:13px}.badge{display:inline-block;border:1px solid var(--line);padding:1px 6px;margin-left:7px;font-size:11px;color:var(--muted)}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:11px 9px;vertical-align:top;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--muted);white-space:nowrap}td .actions{flex-wrap:nowrap}td button{min-height:36px;padding:5px 9px;font-size:13px}.error-list{border-left:3px solid var(--ink);padding:10px 15px;background:var(--paper);margin:14px 0}.error-list p{margin:4px 0}.focus-counter{font-size:56px;line-height:1.1;letter-spacing:-2px;margin:16px 0;color:var(--accent)}.completion{border:2px solid var(--accent);padding:18px;margin-bottom:20px;background:var(--white)}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0}.card{border:1px solid var(--line);padding:20px;background:var(--white)}.card p{white-space:pre-wrap}#toast{position:fixed;right:20px;bottom:20px;max-width:calc(100vw - 40px);background:var(--ink);color:var(--white);padding:12px 18px;z-index:10;display:none}details{border-top:1px solid var(--line);padding-top:14px;margin-top:18px}summary{cursor:pointer;font-weight:500}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}[hidden]{display:none!important}
+.timeline-group{display:grid;grid-template-columns:90px minmax(0,1fr);border-top:1px solid var(--line);margin-bottom:16px}.date-mark{padding:15px 8px 0 0;font-size:13px;color:var(--muted)}.date-mark strong{display:block;font-size:29px;line-height:1.1;font-weight:500;color:var(--ink)}.timeline-item{padding:14px 0 14px 16px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:10px}.timeline-item.current{border-left:4px solid var(--accent);padding-left:13px;background:var(--white)}.timeline-item h4{font-size:17px;font-weight:500;margin:2px 0}.timeline-item .time{color:var(--accent);font-size:13px}.timeline-item.done h4{text-decoration:line-through;color:var(--muted)}.timeline-item .actions{justify-content:flex-end;align-content:center}.timeline-item .actions button{padding:6px 10px;font-size:13px}.badge{display:inline-block;border:1px solid var(--line);padding:1px 6px;margin-left:7px;font-size:11px;color:var(--muted)}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:11px 9px;vertical-align:top;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--muted);white-space:nowrap}td .actions{flex-wrap:nowrap}td button{min-height:36px;padding:5px 9px;font-size:13px}.error-list{border-left:3px solid var(--ink);padding:10px 15px;background:var(--paper);margin:14px 0}.error-list p{margin:4px 0}.focus-counter{font-size:56px;line-height:1.1;letter-spacing:-2px;margin:16px 0;color:var(--accent)}.completion{border:2px solid var(--accent);padding:18px;margin-bottom:20px;background:var(--white)}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0}.card{border:1px solid var(--line);padding:20px;background:var(--white)}.card p{white-space:pre-wrap}.now-playing .np-title{font-size:19px;font-weight:500;margin:0 0 10px;overflow-wrap:anywhere}.now-playing .np-bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;font-size:13px;color:var(--muted)}.now-playing input[type=range]{width:100%}.now-playing .toolbar{margin:12px 0 6px}#toast{position:fixed;right:20px;bottom:20px;max-width:calc(100vw - 40px);background:var(--ink);color:var(--white);padding:12px 18px;z-index:10;display:none}details{border-top:1px solid var(--line);padding-top:14px;margin-top:18px}summary{cursor:pointer;font-weight:500}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}[hidden]{display:none!important}
 .timeline-item.task-item{grid-template-columns:minmax(0,1fr)}.timeline-item.task-item .actions{justify-content:flex-start}.timeline-item h4,.timeline-item p{overflow-wrap:anywhere}
 @media(max-width:760px){header{padding:14px 16px}header b{font-size:23px}nav{padding:0 16px}nav button{padding:11px 14px}main{padding:22px 16px 70px}h2{font-size:29px}.split{grid-template-columns:1fr;gap:0}.stats{grid-template-columns:repeat(2,1fr)}.stat strong{font-size:30px}.section-head{align-items:flex-start;flex-direction:column}.timeline-group{grid-template-columns:67px minmax(0,1fr)}.date-mark strong{font-size:25px}.timeline-item{grid-template-columns:1fr;padding-left:12px}.timeline-item .actions{justify-content:flex-start}.cards{grid-template-columns:1fr}.panel{padding:16px}.focus-counter{font-size:48px}.form-grid{gap:12px}.toolbar input{max-width:100%}}
 </style>
@@ -42,7 +42,7 @@ main{max-width:1160px;margin:auto;padding:28px 20px 70px}.page{display:none}.pag
 <section id="alarms" class="page" aria-labelledby="alarmsTitle"><div class="section-head"><h2 id="alarmsTitle">闹钟</h2><span id="alarmCapacity" class="muted"></span></div><div class="split"><div id="alarmTable"></div><form id="alarmForm" class="panel" onsubmit="saveAlarm(event)"><h3 id="alarmFormTitle">添加闹钟</h3><input id="alarmId" type="hidden"><div class="form-grid"><label class="wide">名称<input id="an" value="闹钟" required maxlength="47"></label><label>类型<select id="ay"><option value="0">普通</option><option value="1">午休</option><option value="2">考试</option></select></label><label>时间<input id="at" type="time" value="07:00" required></label><label>重复<select id="alarmRepeat" onchange="updateAlarmRepeat()"><option value="once">一次性</option><option value="custom">自选星期</option><option value="workdays">工作日</option><option value="weekend">周末</option><option value="daily">每天</option></select></label><label id="alarmDateLabel">日期<input id="alarmDate" type="date"></label><div class="wide" id="alarmWeekdays" hidden><span>重复星期</span><div id="weekdayPicks" class="weekday-picks"></div></div><label>贪睡分钟<input id="as" type="number" value="5" min="1" max="60" required></label><label class="check-label"><input id="ag" type="checkbox" checked>渐强音量</label><label class="check-label"><input id="aenabled" type="checkbox" checked>启用闹钟</label></div><div class="actions"><button class="primary" type="submit">保存闹钟</button><button type="button" onclick="newAlarm()">取消编辑</button></div><div id="alarmStatus" class="form-status" role="status"></div></form></div></section>
 <section id="pomodoro" class="page" aria-labelledby="focusTitle"><h2 id="focusTitle">专注</h2><div id="focusCompletion"></div><div class="split"><div><div class="panel"><div id="focusState"></div><div class="actions"><button onclick="action('focus_toggle')">暂停 / 继续</button><button onclick="action('focus_stop')">放弃本轮</button></div></div><h3>科目投入时间</h3><p class="muted">专注期间的投入时间计入统计，暂停与休息不计入，保留近 7 个自然日。</p><div id="subjectHistory" class="table-wrap"></div><h3>近 7 天</h3><div id="focusHistory" class="table-wrap"></div></div><form id="focusForm" class="panel" onsubmit="startCustomFocus(event)"><h3>开始新的专注</h3><div class="form-grid"><label class="wide">关联作业<select id="focusTask" onchange="chooseFocusTask()"><option value="0">自由专注</option></select></label><label class="wide">科目<input id="fs" value="自主学习" maxlength="47" required></label><label>专注分钟<input id="fw" type="number" min="1" max="180" value="25" required></label><label>休息分钟<input id="fb" type="number" min="1" max="60" value="5" required></label></div><div class="actions"><button type="button" onclick="fw.value=25;fb.value=5;markDirty('focusForm')">25 / 5</button><button type="button" onclick="fw.value=50;fb.value=10;markDirty('focusForm')">50 / 10</button><button class="primary" type="submit">开始专注</button></div><div id="focusStatus" class="form-status" role="status"></div></form></div></section>
 <section id="daily" class="page"><h2>每日内容</h2><p><button class="primary" onclick="refreshDaily()">联网更新并缓存</button></p><div id="dailyCards" class="cards"></div><p class="muted">断网时显示最近缓存。英语内容来自 <a href="https://zenquotes.io/" target="_blank" rel="noopener">ZenQuotes API</a>。</p></section>
-<section id="audio" class="page"><h2>本地音频</h2><p class="muted">从 SD 卡 /assets/audio 播放 WAV 或 MP3。</p><div class="toolbar"><button onclick="loadAudio()">刷新列表</button><button onclick="action('audio_stop')">停止播放</button></div><div id="audioList" class="table-wrap"></div></section>
+<section id="audio" class="page"><h2>本地音频</h2><p class="muted">从 SD 卡 /assets/audio 播放 WAV 或 MP3。</p><div class="panel"><h3>正在播放</h3><div id="nowPlaying" class="now-playing"><div id="npTitle" class="np-title">未在播放</div><div class="np-bar"><span id="npElapsed">0:00</span><input id="npSeek" type="range" min="0" max="100" value="0" step="1" disabled oninput="seekAudio(this.value)"><span id="npTotal">0:00</span></div><div class="toolbar"><button id="npPrev" onclick="playRelative(-1)">上一首</button><button id="npToggle" class="primary" onclick="toggleAudio()">播放</button><button id="npNext" onclick="playRelative(1)">下一首</button><button onclick="action('audio_stop')">停止</button></div><p class="muted"><label class="check-label"><input id="npLoop" type="checkbox">列表循环</label> <label class="check-label"><input id="npShuffle" type="checkbox">随机播放</label> <span id="npVolume">音量 —</span></p></div><div id="audioStatus" class="form-status" role="status"></div></div><div class="toolbar"><button onclick="loadAudio()">刷新列表</button></div><div id="audioList" class="table-wrap"></div></section>
 <section id="settings" class="page"><h2>设置</h2><form id="settingsForm" class="panel" onsubmit="saveSettings(event)"><div class="form-grid"><label>设备名称<input id="sdn" maxlength="31" required></label><label>音量<input id="sv" type="range" min="0" max="100"></label><label>安静开始<input id="sqs" type="time" required></label><label>安静结束<input id="sqe" type="time" required></label><label class="check-label"><input id="smuted" type="checkbox">静音</label><label class="check-label"><input id="sdnd" type="checkbox">免打扰</label><label>校园 Wi-Fi SSID<input id="sws" maxlength="32" autocomplete="off"></label><label>校园 Wi-Fi 密码<input id="swp" type="password" maxlength="64" autocomplete="new-password"></label><label class="wide">设备热点密码<input id="sweb" type="password" minlength="12" maxlength="32" required autocomplete="new-password"></label></div><p class="muted">连接设备热点后即可管理。热点密码用于连接 Wi-Fi；修改网络设置后重启设备生效。</p><button class="primary" type="submit">保存设置</button><div id="settingsStatus" class="form-status" role="status"></div></form><div class="panel"><h3>时间与连接</h3><p>管理地址：<a href="http://192.168.4.1">http://192.168.4.1</a></p><p class="muted">课表、任务与闹钟按北京时间（UTC+8）保存与显示。</p><button onclick="action('set_time')">用手机时间校时</button></div></section>
 <section id="transfer" class="page"><h2>备份与恢复</h2><div class="toolbar"><button onclick="downloadJson()">下载完整 JSON</button><button onclick="action('backup')">备份到 SD 卡</button></div><p class="muted">完整 JSON 恢复会替换设备数据。日常编辑请使用课程、任务和闹钟页面。</p><label for="json">完整设备 JSON</label><textarea id="json" spellcheck="false"></textarea><div class="toolbar"><button onclick="resetBackupText()">载入最新设备数据</button><button class="primary" onclick="importJson()">校验并恢复 JSON</button></div></section>
 </main><div id="toast" role="status" aria-live="polite"></div>
@@ -102,6 +102,7 @@ function show(id) {
   document.querySelectorAll('.page').forEach(el=>el.classList.toggle('active',el.id===id));
   document.querySelectorAll('#nav button').forEach(el=>el.setAttribute('aria-current',el.dataset.page===id?'page':'false'));
   if (id==='audio') loadAudio();
+  else stopAudioPoll();
   if (id==='daily') loadDaily();
   if (id==='timetable') loadTimetable();
 }
@@ -429,11 +430,111 @@ async function loadDaily() {
   } catch(error) { $('dailyCards').innerHTML=empty(`缓存读取失败：${error.message}`); }
 }
 async function refreshDaily() { await action('refresh_daily'); toast('连接互联网后将更新内容'); setTimeout(loadDaily,2500); }
+let audioFiles = [], audioStatus = null, audioPoll = null, audioSeeking = false, audioTrackIndex = -1;
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+}
+function audioEntry(name) { return audioFiles.find(file => file.name === name); }
 async function loadAudio() {
   try {
-    const list=await(await api('/api/audio')).json();
-    $('audioList').innerHTML=list.length?`<table><thead><tr><th>文件</th><th>格式 / 大小</th><th>操作</th></tr></thead><tbody>${list.map(file=>`<tr><td>${esc(file.name)}</td><td>${esc(file.format)} · ${Math.ceil(file.size/1024)} KB</td><td><button data-file="${esc(file.name)}" onclick="action('audio_play',{file:this.dataset.file})">播放</button></td></tr>`).join('')}</tbody></table>`:empty('SD 卡音频目录为空');
-  } catch(error) { toast(error.message); }
+    const list = await (await api('/api/audio')).json();
+    audioFiles = list;
+    $('audioList').innerHTML = list.length ? `<table><thead><tr><th>文件</th><th>格式 / 大小</th><th>操作</th></tr></thead><tbody>${list.map((file, index) => `<tr><td>${esc(file.name)}</td><td>${esc(file.format)} · ${Math.ceil(file.size / 1024)} KB</td><td><button data-index="${index}" onclick="playAt(Number(this.dataset.index))">播放</button></td></tr>`).join('')}</tbody></table>` : empty('SD 卡音频目录为空');
+    await refreshAudioStatus();
+    startAudioPoll();
+  } catch (error) { toast(error.message); }
+}
+// The device has no push channel for playback progress, so the page polls the
+// status endpoint while the audio tab is open and stops as soon as it is left.
+function startAudioPoll() {
+  if (audioPoll) return;
+  audioPoll = setInterval(() => { if (activePage === 'audio') refreshAudioStatus(); }, 1000);
+}
+function stopAudioPoll() { if (audioPoll) { clearInterval(audioPoll); audioPoll = null; } }
+async function refreshAudioStatus() {
+  try {
+    const previous = audioStatus;
+    audioStatus = await (await api('/api/audio/status')).json();
+    renderAudioStatus();
+    // The device does not chain tracks itself, so the page advances when a
+    // track ends and loop/shuffle is on. Guard on the transition so a finished
+    // track cannot re-trigger on every poll.
+    if (previous && previous.state !== 'idle' && audioStatus.state === 'idle' &&
+        (audioStatus.file === '' || audioStatus.file === previous.file)) {
+      if ($('npLoop').checked || $('npShuffle').checked) playRelative(1);
+    }
+  } catch (error) { /* transient; the next tick retries */ }
+}
+function renderAudioStatus() {
+  const info = audioStatus;
+  if (!info) return;
+  const playing = info.state === 'playing', paused = info.state === 'paused', idle = info.state === 'idle';
+  $('npTitle').textContent = idle ? '未在播放' : `${info.file}${paused ? '（已暂停）' : ''}`;
+  $('npElapsed').textContent = formatClock(info.elapsed);
+  $('npTotal').textContent = info.total ? formatClock(info.total) : '--:--';
+  $('npVolume').textContent = `音量 ${info.volume}%`;
+  $('npToggle').textContent = playing ? '暂停' : (paused ? '继续' : '播放');
+  $('npToggle').disabled = idle;
+  // Never fight the user's thumb: skip progress writes while they are dragging.
+  if (!audioSeeking) {
+    const seek = $('npSeek');
+    seek.disabled = idle || !info.total;
+    seek.value = info.total ? Math.min(100, Math.round((info.elapsed / info.total) * 100)) : 0;
+  }
+  const index = audioFiles.findIndex(file => file.name === info.file);
+  if (!idle && index >= 0) audioTrackIndex = index;
+}
+function seekAudio(percent) {
+  // Range inputs only fire input events while dragging, so mark the drag window
+  // and repaint the label from the pending value until the device confirms.
+  audioSeeking = true;
+  const target = audioStatus && audioStatus.total
+    ? audioStatus.total * (Number(percent) / 100)
+    : 0;
+  if (audioStatus && audioStatus.total) $('npElapsed').textContent = formatClock(target);
+  clearTimeout(seekAudio.timer);
+  seekAudio.timer = setTimeout(async () => {
+    audioSeeking = false;
+    try {
+      await action('audio_seek', {seconds: Math.round(target)});
+      setTimeout(refreshAudioStatus, 250);
+    } catch (error) { status('audioStatus', error.message, true); }
+  }, 400);
+}
+async function toggleAudio() {
+  const current = audioStatus;
+  try {
+    if (current && current.state === 'playing') await action('audio_pause');
+    else if (current && current.state === 'paused') await action('audio_resume');
+    else if (audioFiles.length) await playAt(audioTrackIndex >= 0 ? audioTrackIndex : 0);
+    setTimeout(refreshAudioStatus, 300);
+  } catch (error) { status('audioStatus', error.message, true); }
+}
+async function playAt(index) {
+  if (index < 0 || index >= audioFiles.length) return;
+  audioTrackIndex = index;
+  try {
+    await action('audio_play', {file: audioFiles[index].name});
+    status('audioStatus', `正在播放 ${audioFiles[index].name}`);
+    setTimeout(refreshAudioStatus, 300);
+  } catch (error) { status('audioStatus', error.message, true); }
+}
+function playRelative(step) {
+  if (!audioFiles.length) return;
+  if ($('npShuffle').checked && audioFiles.length > 1) {
+    let next = audioTrackIndex;
+    while (next === audioTrackIndex) next = Math.floor(Math.random() * audioFiles.length);
+    return playAt(next);
+  }
+  let next = audioTrackIndex + step;
+  if (next >= audioFiles.length) {
+    if (!$('npLoop').checked) return;
+    next = 0;
+  }
+  if (next < 0) next = $('npLoop').checked ? audioFiles.length - 1 : 0;
+  return playAt(next);
 }
 function downloadText(text,filename,type) {
   const url=URL.createObjectURL(new Blob([text],{type})),anchor=document.createElement('a');

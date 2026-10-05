@@ -558,9 +558,20 @@ esp_err_t update(const DashboardState& state) {
             break;
         case Page::kSettings:
             lv_label_set_text(s_title, "设备设置");
-            if (state.softap_enabled) std::snprintf(text, sizeof(text), "热点 %s", state.softap_ssid);
-            else std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
-                               state.muted ? "静音" : "有声");
+            // Playback takes the primary line while it is active, so the screen
+            // shows what is playing without needing a dedicated page.
+            if (state.playback_state != 0 && state.playback_name[0] != '\0') {
+                std::snprintf(text, sizeof(text), "%s %s  %u/%u 秒",
+                              state.playback_state == 2 ? "已暂停" : "正在播放",
+                              state.playback_name,
+                              static_cast<unsigned>(state.playback_elapsed_seconds),
+                              static_cast<unsigned>(state.playback_total_seconds));
+            } else if (state.softap_enabled) {
+                std::snprintf(text, sizeof(text), "热点 %s", state.softap_ssid);
+            } else {
+                std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
+                              state.muted ? "静音" : "有声");
+            }
             lv_label_set_text(s_primary, text);
             if (state.softap_enabled) {
                 std::snprintf(text, sizeof(text), "音量%u%% %s · 免打扰%s", state.volume_percent,

@@ -50,8 +50,15 @@ struct PlaybackRequest { char name[96]; bool mp3; };
 
 void playback_task(void* argument) {
     auto* request = static_cast<PlaybackRequest*>(argument);
-    const esp_err_t result = request->mp3 ? audio::play_mp3(request->name)
-                                          : audio::play_wav(request->name);
+    // A replaced track needs a moment to unwind: stop_playback only bumps the
+    // generation, and the outgoing loop clears the file-playback claim as it
+    // exits. Retry briefly instead of reporting a spurious failure to the user.
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    for (int attempt = 0; attempt < 20 && result == ESP_ERR_INVALID_STATE; ++attempt) {
+        if (attempt != 0) vTaskDelay(pdMS_TO_TICKS(25));
+        result = request->mp3 ? audio::play_mp3(request->name)
+                              : audio::play_wav(request->name);
+    }
     if (result != ESP_OK) ESP_LOGW(kTag, "audio playback failed: %s", esp_err_to_name(result));
     std::free(request);
     s_playback_task = false;
@@ -156,6 +163,29 @@ esp_err_t audio_list_handler(httpd_req_t* request) {
         cJSON_AddStringToObject(item, "format", entries[index].mp3 ? "MP3" : "WAV");
         cJSON_AddItemToArray(root, item);
     }
+    char* json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    httpd_resp_set_type(request, "application/json");
+    const esp_err_t result = httpd_resp_sendstr(request, json);
+    std::free(json);
+    return result;
+}
+
+esp_err_t audio_status_handler(httpd_req_t* request) {
+    if (!allowed_request(request)) return reject_unauthorized(request);
+    const audio::PlaybackStatus status = audio::playback_status();
+    const char* state = status.state == audio::PlaybackState::kPlaying ? "playing"
+                        : status.state == audio::PlaybackState::kPaused ? "paused"
+                                                                       : "idle";
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    cJSON_AddStringToObject(root, "state", state);
+    cJSON_AddStringToObject(root, "file", status.name);
+    cJSON_AddNumberToObject(root, "elapsed", status.elapsed_seconds);
+    cJSON_AddNumberToObject(root, "total", status.total_seconds);
+    cJSON_AddNumberToObject(root, "volume", status.volume_percent);
+    cJSON_AddBoolToObject(root, "supported", audio::available());
     char* json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (json == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
@@ -334,6 +364,27 @@ esp_err_t action_handler(httpd_req_t* request) {
         cJSON_Delete(root);
         return httpd_resp_sendstr(request, "{\"accepted\":true}");
     }
+    if (std::strcmp(action->valuestring, "audio_pause") == 0) {
+        audio::pause_playback();
+        cJSON_Delete(root);
+        return httpd_resp_sendstr(request, "{\"accepted\":true}");
+    }
+    if (std::strcmp(action->valuestring, "audio_resume") == 0) {
+        audio::resume_playback();
+        cJSON_Delete(root);
+        return httpd_resp_sendstr(request, "{\"accepted\":true}");
+    }
+    if (std::strcmp(action->valuestring, "audio_seek") == 0) {
+        const cJSON* seconds = cJSON_GetObjectItemCaseSensitive(root, "seconds");
+        if (!cJSON_IsNumber(seconds) || seconds->valuedouble < 0 ||
+            seconds->valuedouble > 24 * 3600) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "跳转位置无效");
+        }
+        audio::seek_playback(static_cast<uint32_t>(seconds->valuedouble));
+        cJSON_Delete(root);
+        return httpd_resp_sendstr(request, "{\"accepted\":true}");
+    }
     if (std::strcmp(action->valuestring, "audio_play") == 0) {
         const cJSON* file = cJSON_GetObjectItemCaseSensitive(root, "file");
         if (!cJSON_IsString(file) || file->valuestring[0] == '\0' ||
@@ -345,12 +396,29 @@ esp_err_t action_handler(httpd_req_t* request) {
         const size_t file_length = std::strlen(file->valuestring);
         const bool mp3 = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".mp3") == 0;
         const bool wav = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".wav") == 0;
-        bool expected_idle = false;
-        if ((!mp3 && !wav) || audio::playback_active() ||
-            !s_playback_task.compare_exchange_strong(expected_idle, true)) {
+        // Report the two reasons separately: the page used to show one message
+        // for both, so a user pressing play on a second track could not tell a
+        // busy player from a file the firmware cannot decode.
+        if (!mp3 && !wav) {
             cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "播放器忙或格式不支持");
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "只支持 WAV 和 MP3");
         }
+        if (!audio::available()) {
+            cJSON_Delete(root);
+            httpd_resp_set_status(request, "503 Service Unavailable");
+            return httpd_resp_sendstr(request, "音频设备不可用");
+        }
+        // Claim the player before stopping, so a rejected request (another play
+        // is already switching) cannot kill the item that is currently playing.
+        bool expected_idle = false;
+        if (!s_playback_task.compare_exchange_strong(expected_idle, true)) {
+            cJSON_Delete(root);
+            httpd_resp_set_status(request, "409 Conflict");
+            return httpd_resp_sendstr(request, "播放器正在切换，请稍后重试");
+        }
+        // Claimed: bumping the generation ends the current item, and the new
+        // task replaces it.
+        audio::stop_playback();
         auto* playback = static_cast<PlaybackRequest*>(std::malloc(sizeof(PlaybackRequest)));
         if (playback == nullptr) {
             s_playback_task = false;
@@ -408,6 +476,7 @@ esp_err_t start_http() {
         {.uri = "/api/state", .method = HTTP_GET, .handler = state_handler, .user_ctx = nullptr},
         {.uri = "/api/export", .method = HTTP_GET, .handler = state_handler, .user_ctx = nullptr},
         {.uri = "/api/audio", .method = HTTP_GET, .handler = audio_list_handler, .user_ctx = nullptr},
+        {.uri = "/api/audio/status", .method = HTTP_GET, .handler = audio_status_handler, .user_ctx = nullptr},
         {.uri = "/api/daily", .method = HTTP_GET, .handler = daily_handler, .user_ctx = nullptr},
         {.uri = "/api/timetable", .method = HTTP_GET, .handler = timetable_handler, .user_ctx = nullptr},
         {.uri = "/api/manage", .method = HTTP_POST, .handler = manage_handler, .user_ctx = nullptr},

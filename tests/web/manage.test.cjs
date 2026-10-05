@@ -242,3 +242,68 @@ test('state conflicts refresh the device state and release the save guard', asyn
   await assert.rejects(h.run('manage("tasks","complete",{id:72,record:{expected_due:123}})'),/任务已变化/);
   assert.equal(h.context.refreshCalls.length,1);assert.equal(h.run('mutationPending'),false);
 });
+
+test('audio transport formats time and maps player state onto the controls', async () => {
+  const h = harness();
+  assert.equal(h.run('formatClock(0)'), '0:00');
+  assert.equal(h.run('formatClock(59)'), '0:59');
+  assert.equal(h.run('formatClock(605)'), '10:05');
+  h.run('audioStatus={state:"playing",file:"song.mp3",elapsed:65,total:200,volume:40}');
+  h.run('audioFiles=[{name:"song.mp3"},{name:"other.wav"}]');
+  h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('npTitle').textContent, 'song.mp3');
+  assert.equal(h.elements.get('npElapsed').textContent, '1:05');
+  assert.equal(h.elements.get('npTotal').textContent, '3:20');
+  assert.equal(h.elements.get('npToggle').textContent, '暂停');
+  assert.equal(h.elements.get('npToggle').disabled, false);
+  assert.equal(h.elements.get('npSeek').disabled, false);
+  assert.equal(h.elements.get('npSeek').value, 33);
+});
+
+test('idle and paused audio report distinctly and disable seek without a length', () => {
+  const h = harness();
+  h.run('audioStatus={state:"paused",file:"w.wav",elapsed:10,total:0,volume:0}');
+  h.run('renderAudioStatus()');
+  assert.match(h.elements.get('npTitle').textContent, /已暂停/);
+  assert.equal(h.elements.get('npToggle').textContent, '继续');
+  // An unknown length must not offer a seek bar that cannot be positioned.
+  assert.equal(h.elements.get('npSeek').disabled, true);
+  assert.equal(h.elements.get('npTotal').textContent, '--:--');
+  h.run('audioStatus={state:"idle",file:"",elapsed:0,total:0,volume:30}');
+  h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('npTitle').textContent, '未在播放');
+  assert.equal(h.elements.get('npToggle').disabled, true);
+});
+
+test('audio playback requests carry the file name and pool player actions', async () => {
+  const h = harness();
+  h.run('audioFiles=[{name:"a.mp3"},{name:"b.wav"}]');
+  await h.run('playAt(1)');
+  const call = plain(h.requests.at(-1));
+  assert.match(call.url, /\/api\/action/);
+  assert.deepEqual(JSON.parse(call.options.body), {action: 'audio_play', file: 'b.wav'});
+  // Toggling while playing must pause, never restart the track.
+  h.run('audioStatus={state:"playing",file:"b.wav",elapsed:5,total:60,volume:50}');
+  await h.run('toggleAudio()');
+  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).action, 'audio_pause');
+  h.run('audioStatus={state:"paused",file:"b.wav",elapsed:5,total:60,volume:50}');
+  await h.run('toggleAudio()');
+  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).action, 'audio_resume');
+});
+
+test('relative track movement respects loop and shuffle settings', async () => {
+  const h = harness();
+  h.run('audioFiles=["a.mp3","b.wav","c.mp3"].map(n=>({name:n}))');
+  h.run('audioTrackIndex=2');
+  // Past the end without loop, nothing new is requested.
+  h.elements.get('npLoop').checked = false;
+  h.elements.get('npShuffle').checked = false;
+  h.requests.length = 0;
+  await h.run('playRelative(1)');
+  assert.equal(h.requests.length, 0);
+  h.elements.get('npLoop').checked = true;
+  await h.run('playRelative(1)');
+  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).file, 'a.mp3');
+  await h.run('playRelative(-1)');
+  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).file, 'c.mp3');
+});

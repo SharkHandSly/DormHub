@@ -210,6 +210,9 @@ public:
                 time_t daily_now = 0;
                 time(&daily_now);
                 dormhub::daily::tick(daily_now, dormhub::web::station_connected());
+                // The elapsed readout advances once a second, and the UI only
+                // repaints when dirty, so playback needs to keep it marked.
+                if (dormhub::audio::playback_active()) dirty_ = true;
             }
             if (now_us - last_environment >= 10000000) {
                 last_environment = now_us;
@@ -796,6 +799,11 @@ private:
         state_.do_not_disturb = persistent.settings.do_not_disturb != 0;
         state_.softap_enabled = persistent.settings.softap_enabled != 0;
         state_.microphone_active = dormhub::voice::listening();
+        const dormhub::audio::PlaybackStatus playback = dormhub::audio::playback_status();
+        state_.playback_state = static_cast<uint8_t>(playback.state);
+        state_.playback_elapsed_seconds = playback.elapsed_seconds;
+        state_.playback_total_seconds = playback.total_seconds;
+        std::snprintf(state_.playback_name, sizeof(state_.playback_name), "%s", playback.name);
         dormhub::daily::Content daily{};
         dormhub::daily::current(daily);
         std::snprintf(state_.daily_quote, sizeof(state_.daily_quote), "%s", daily.quote);
