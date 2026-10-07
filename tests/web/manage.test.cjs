@@ -7,35 +7,62 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../components/dormhub_web/web/index.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
+function playerFixture(overrides = {}) {
+  return {state: 'idle', file: '', elapsed: 0, total: 0, volume: 60, muted: false, supported: true,
+    mode: 0, loading: false, error: '', track_count: 0, track_index: -1, sd_online: true, ...overrides};
+}
+
 function harness() {
   const elements = new Map();
+  const events = new Map();
   for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
     const id = match[1];
     elements.set(id, {
-      id, value: '', checked: false, disabled: false, innerHTML: '', textContent: '', style: {},
+      id, value: '', checked: false, disabled: false, textContent: '', style: {}, htmlWrites: 0,
+      get innerHTML() { return this._html || ''; },
+      set innerHTML(value) { this._html = value; ++this.htmlWrites; },
       contains(node) { return node?.formId === id; },
-      reset() {}, scrollIntoView() {}, addEventListener() {}, setAttribute() {},
+      reset() {}, scrollIntoView() {}, addEventListener() {}, attributes: {},
+      setAttribute(name, value) { this.attributes[name] = value; },
     });
   }
   const days = [1, 2, 3, 4, 5, 6, 0].map(day => ({value: String(day), checked: false}));
   const requests = [];
+  const timers = new Map(), intervals = new Map();
+  let nextTimer = 1;
   const context = vm.createContext({
     window: {DORMHUB_TEST: true}, TextEncoder, Date, URL, Blob,
     document: {
       activeElement: null, getElementById: id => elements.get(id),
       querySelectorAll: selector => selector === '#weekdayPicks input' ? days :
         selector === '#weekdayPicks input:checked' ? days.filter(day => day.checked) : [],
-      addEventListener() {},
+      addEventListener: (name, callback) => events.set(name, callback),
     },
-    setTimeout: () => 0, clearTimeout() {}, confirm: () => true,
-    fetch: async (url, options) => { requests.push({url, options}); return {ok: true, json: async () => ({})}; },
+    setTimeout: (callback, delay) => { const id = nextTimer++; timers.set(id, {callback, delay}); return id; },
+    clearTimeout: id => timers.delete(id),
+    setInterval: (callback, delay) => { const id = nextTimer++; intervals.set(id, {callback, delay}); return id; },
+    clearInterval: id => intervals.delete(id), confirm: () => true,
+    fetch: async (url, options) => {
+      requests.push({url, options});
+      return {ok: true, json: async () => url === '/api/audio/status' ? context.playerStatus || playerFixture() :
+        url === '/api/audio' ? context.playerFiles || [] : {}};
+    },
   });
   vm.runInContext(script, context);
   return {
-    context, elements, days, requests,
+    context, elements, days, requests, timers, intervals, events,
     run: source => vm.runInContext(source, context),
     value: (id, value) => { elements.get(id).value = String(value); },
     setState: value => { context.fixture = value; vm.runInContext('state=fixture', context); },
+    setAudio(status, files = []) {
+      context.playerStatus = playerFixture(status); context.playerFiles = files;
+      vm.runInContext('audioStatus=playerStatus;audioFiles=playerFiles;audioConnected=true;++audioListVersion', context);
+    },
+    async fireTimer(delay) {
+      const entry = [...timers].findLast(([, timer]) => timer.delay === delay);
+      assert.ok(entry, `Expected a ${delay} ms timer`);
+      timers.delete(entry[0]); await entry[1].callback();
+    },
     captureManage() {
       context.calls = [];
       vm.runInContext('manage=async(collection,operation,extra={})=>calls.push({collection,operation,...extra})', context);
@@ -243,13 +270,16 @@ test('state conflicts refresh the device state and release the save guard', asyn
   assert.equal(h.context.refreshCalls.length,1);assert.equal(h.run('mutationPending'),false);
 });
 
-test('audio transport formats time and maps player state onto the controls', async () => {
+const playerFiles = ['song.mp3', 'other.wav'].map((name, index) => ({name, size: 1024 * (index + 1), format: index ? 'WAV' : 'MP3'}));
+const lastAudioAction = h => JSON.parse(h.requests.findLast(request => request.url === '/api/action' && request.options?.method === 'POST').options.body);
+
+test('audio transport formats time and maps the device state onto all controls', () => {
   const h = harness();
   assert.equal(h.run('formatClock(0)'), '0:00');
   assert.equal(h.run('formatClock(59)'), '0:59');
   assert.equal(h.run('formatClock(605)'), '10:05');
-  h.run('audioStatus={state:"playing",file:"song.mp3",elapsed:65,total:200,volume:40}');
-  h.run('audioFiles=[{name:"song.mp3"},{name:"other.wav"}]');
+  h.setAudio({state: 'playing', file: 'song.mp3', elapsed: 65, total: 200, volume: 40, mode: 2,
+    track_count: 2, track_index: 0}, playerFiles);
   h.run('renderAudioStatus()');
   assert.equal(h.elements.get('npTitle').textContent, 'song.mp3');
   assert.equal(h.elements.get('npElapsed').textContent, '1:05');
@@ -258,52 +288,300 @@ test('audio transport formats time and maps player state onto the controls', asy
   assert.equal(h.elements.get('npToggle').disabled, false);
   assert.equal(h.elements.get('npSeek').disabled, false);
   assert.equal(h.elements.get('npSeek').value, 33);
+  assert.equal(h.elements.get('npMode').value, '2');
+  assert.equal(h.elements.get('npVolumeRange').value, 40);
+  assert.equal(h.elements.get('npVolume').textContent, '音量 40%');
+  assert.equal(h.elements.get('npQueue').textContent, '第 1 首 / 共 2 首');
+  assert.match(h.elements.get('audioList').innerHTML, /song.mp3.*当前曲目/);
 });
 
-test('idle and paused audio report distinctly and disable seek without a length', () => {
+test('paused, stopped and empty-library states preserve usable play controls', () => {
   const h = harness();
-  h.run('audioStatus={state:"paused",file:"w.wav",elapsed:10,total:0,volume:0}');
+  h.setAudio({state: 'paused', file: 'song.mp3', elapsed: 10, total: 0, volume: 0, track_count: 2, track_index: 0}, playerFiles);
   h.run('renderAudioStatus()');
   assert.match(h.elements.get('npTitle').textContent, /已暂停/);
   assert.equal(h.elements.get('npToggle').textContent, '继续');
   // An unknown length must not offer a seek bar that cannot be positioned.
   assert.equal(h.elements.get('npSeek').disabled, true);
   assert.equal(h.elements.get('npTotal').textContent, '--:--');
-  h.run('audioStatus={state:"idle",file:"",elapsed:0,total:0,volume:30}');
+  h.setAudio({track_count: 2, track_index: 1}, playerFiles);
   h.run('renderAudioStatus()');
   assert.equal(h.elements.get('npTitle').textContent, '未在播放');
+  assert.equal(h.elements.get('npToggle').disabled, false);
+  assert.equal(h.elements.get('npPrev').disabled, false);
+  assert.equal(h.elements.get('npStop').disabled, true);
+  h.setAudio({}); h.run('renderAudioStatus()');
   assert.equal(h.elements.get('npToggle').disabled, true);
+  assert.equal(h.elements.get('npPrev').disabled, true);
+  assert.equal(h.elements.get('npNext').disabled, true);
+  assert.match(h.elements.get('audioStatus').textContent, /WAV.*MP3.*刷新列表/);
 });
 
-test('audio playback requests carry the file name and pool player actions', async () => {
+test('audio play, pause, resume and stop are sent to the shared firmware player', async () => {
   const h = harness();
-  h.run('audioFiles=[{name:"a.mp3"},{name:"b.wav"}]');
+  h.setAudio({track_count: 2}, playerFiles);
   await h.run('playAt(1)');
-  const call = plain(h.requests.at(-1));
-  assert.match(call.url, /\/api\/action/);
-  assert.deepEqual(JSON.parse(call.options.body), {action: 'audio_play', file: 'b.wav'});
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_play', file: 'other.wav'});
   // Toggling while playing must pause, never restart the track.
-  h.run('audioStatus={state:"playing",file:"b.wav",elapsed:5,total:60,volume:50}');
+  h.setAudio({state: 'playing', file: 'other.wav', elapsed: 5, total: 60, track_count: 2, track_index: 1}, playerFiles);
   await h.run('toggleAudio()');
-  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).action, 'audio_pause');
-  h.run('audioStatus={state:"paused",file:"b.wav",elapsed:5,total:60,volume:50}');
+  assert.equal(lastAudioAction(h).action, 'audio_pause');
+  h.setAudio({state: 'paused', file: 'other.wav', elapsed: 5, total: 60, track_count: 2, track_index: 1}, playerFiles);
   await h.run('toggleAudio()');
-  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).action, 'audio_resume');
+  assert.equal(lastAudioAction(h).action, 'audio_resume');
+  await h.run('stopAudio()');
+  assert.equal(lastAudioAction(h).action, 'audio_stop');
+  h.setAudio({track_count: 2, track_index: 1}, playerFiles);
+  await h.run('toggleAudio()');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_play', file: 'other.wav'});
 });
 
-test('relative track movement respects loop and shuffle settings', async () => {
+test('previous, next and all four modes delegate track policy to the firmware', async () => {
   const h = harness();
-  h.run('audioFiles=["a.mp3","b.wav","c.mp3"].map(n=>({name:n}))');
-  h.run('audioTrackIndex=2');
-  // Past the end without loop, nothing new is requested.
-  h.elements.get('npLoop').checked = false;
-  h.elements.get('npShuffle').checked = false;
-  h.requests.length = 0;
+  h.setAudio({track_count: 2, track_index: 1}, playerFiles);
   await h.run('playRelative(1)');
-  assert.equal(h.requests.length, 0);
-  h.elements.get('npLoop').checked = true;
-  await h.run('playRelative(1)');
-  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).file, 'a.mp3');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_next'});
   await h.run('playRelative(-1)');
-  assert.equal(JSON.parse(plain(h.requests.at(-1)).options.body).file, 'c.mp3');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_previous'});
+  for (const mode of [0, 1, 2, 3]) {
+    await h.run(`setAudioMode("${mode}")`);
+    assert.deepEqual(lastAudioAction(h), {action: 'audio_mode', mode});
+  }
+  const count = h.requests.length;
+  await h.run('setAudioMode(4)'); await h.run('setAudioMode("1.5")');
+  assert.equal(h.requests.length, count);
+  h.context.playerStatus.mode = 3;
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.elements.get('npMode').value, '3');
+});
+
+test('polling an EOF or explicit stop never launches a browser-side next track', async () => {
+  const h = harness();
+  h.setAudio({state: 'playing', file: 'song.mp3', total: 60, elapsed: 59, mode: 2, track_count: 2, track_index: 0}, playerFiles);
+  h.context.playerStatus = playerFixture({mode: 2, track_count: 2, track_index: 0});
+  await h.run('refreshAudioStatus()');
+  h.context.playerStatus.mode = 3;
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.requests.filter(request => request.options?.method === 'POST').length, 0);
+  assert.equal(h.elements.get('npToggle').textContent, '播放');
+  assert.equal(h.elements.get('npToggle').disabled, false);
+});
+
+test('loading allows changing tracks or cancelling while disabling seek and toggle', async () => {
+  const h = harness();
+  h.setAudio({loading: true, file: 'song.mp3', track_count: 2, track_index: 0}, playerFiles);
+  h.run('renderAudioStatus()');
+  assert.match(h.elements.get('npTitle').textContent, /正在加载/);
+  assert.equal(h.elements.get('npSeek').disabled, true);
+  assert.equal(h.elements.get('npToggle').disabled, true);
+  assert.equal(h.elements.get('npNext').disabled, false);
+  assert.equal(h.elements.get('npStop').disabled, false);
+  await h.run('playAt(1)'); assert.equal(lastAudioAction(h).file, 'other.wav');
+  await h.run('playRelative(-1)'); assert.equal(lastAudioAction(h).action, 'audio_previous');
+  await h.run('stopAudio()'); assert.equal(lastAudioAction(h).action, 'audio_stop');
+});
+
+test('seek is debounced in seconds and cannot apply an old drag to a new track', async () => {
+  const h = harness();
+  h.setAudio({state: 'playing', file: 'song.mp3', total: 200, track_count: 2, track_index: 0}, playerFiles);
+  h.run('seekAudio(25)');
+  assert.equal(h.elements.get('npElapsed').textContent, '0:50');
+  h.run('renderAudioStatus()');
+  await h.fireTimer(400);
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_seek', seconds: 50});
+  h.requests.length = 0;
+  h.run('seekAudio(75)');
+  h.context.playerStatus.file = 'other.wav';
+  await h.fireTimer(400);
+  assert.equal(h.requests.length, 0);
+  h.context.playerStatus.loading = true;
+  h.run('seekAudio(50)');
+  assert.equal([...h.timers.values()].filter(timer => timer.delay === 400).length, 0);
+});
+
+test('volume range sends validated percent values and follows device changes', async () => {
+  const h = harness(); h.setAudio({volume: 40});
+  h.run('previewAudioVolume(75)'); h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('npVolume').textContent, '音量 75%');
+  await h.run('setAudioVolume("75")');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_volume', volume: 75});
+  h.context.playerStatus.volume = 75;
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.elements.get('npVolumeRange').value, 75);
+  for (const volume of [0, 100]) {
+    await h.run(`setAudioVolume(${volume})`);
+    assert.deepEqual(lastAudioAction(h), {action: 'audio_volume', volume});
+  }
+  const count = h.requests.length;
+  await h.run('setAudioVolume(101)'); await h.run('setAudioVolume("invalid")');
+  assert.equal(h.requests.length, count);
+});
+
+test('SD offline and unsupported playback show real status and block invalid actions', async () => {
+  const h = harness(); h.setAudio({sd_online: false, track_count: 0}, playerFiles);
+  h.run('renderAudioStatus()');
+  assert.match(h.elements.get('audioStatus').textContent, /SD 卡未就绪/);
+  assert.equal(h.elements.get('npMode').disabled, true);
+  assert.match(h.elements.get('audioList').innerHTML, /disabled/);
+  await h.run('playAt(0)'); await h.run('playRelative(1)'); await h.run('setAudioMode(3)');
+  assert.equal(h.requests.length, 0);
+  h.setAudio({supported: false}); h.run('renderAudioStatus()');
+  assert.match(h.elements.get('audioStatus').textContent, /不支持/);
+  assert.equal(h.elements.get('npVolumeRange').disabled, true);
+});
+
+test('mute synchronizes with the device while retaining the saved volume', async () => {
+  const h = harness(); h.setAudio({volume: 75, muted: true, effective_volume: 0});
+  h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('npVolumeRange').value, 75);
+  assert.equal(h.elements.get('npMute').textContent, '取消静音');
+  assert.equal(h.elements.get('npMute').attributes['aria-pressed'], 'true');
+  await h.run('toggleAudioMute()');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_mute', muted: false});
+  h.context.playerStatus.muted = false;
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.elements.get('npMute').textContent, '静音');
+  assert.equal(h.elements.get('npVolumeRange').value, 75);
+  await h.run('toggleAudioMute()');
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_mute', muted: true});
+});
+
+test('device failures and rejected actions remain visible without inventing playback', async () => {
+  const h = harness(); h.setAudio({error: '音频文件无法解码', track_count: 2}, playerFiles);
+  h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('audioStatus').textContent, '音频文件无法解码');
+  h.context.playerStatus.error = '';
+  h.context.fetch = async (url, options) => {
+    h.requests.push({url, options});
+    return {ok: false, status: 503, text: async () => '播放器忙，请重试'};
+  };
+  await h.run('playAt(1)');
+  assert.equal(h.elements.get('npTitle').textContent, '未在播放');
+  assert.equal(h.elements.get('audioStatus').textContent, '播放器忙，请重试');
+  assert.equal(h.run('audioPending'), false);
+});
+
+test('status polling disconnects controls, recovers and refreshes changed library counts', async () => {
+  const h = harness(); h.setAudio({state: 'playing', file: 'song.mp3', total: 60, track_count: 2}, playerFiles);
+  h.context.fetch = async () => { throw Error('offline'); };
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.elements.get('npToggle').disabled, true);
+  assert.match(h.elements.get('audioStatus').textContent, /连接中断/);
+  h.context.playerFiles = playerFiles.slice(0, 1); h.context.playerStatus.track_count = 1;
+  h.context.fetch = async (url, options) => {
+    h.requests.push({url, options});
+    return {ok: true, json: async () => url === '/api/audio/status' ? h.context.playerStatus : h.context.playerFiles};
+  };
+  await h.run('refreshAudioStatus()');
+  assert.equal(h.elements.get('npToggle').disabled, false);
+  assert.equal(h.run('audioFiles.length'), 1);
+  assert.ok(h.requests.some(request => request.url === '/api/audio'));
+  h.run('activePage="audio"');
+  await h.run('refreshAudioLibrary()');
+  assert.equal(lastAudioAction(h).action, 'audio_refresh');
+  assert.equal(h.intervals.size, 1);
+  h.run('stopAudioPoll()'); assert.equal(h.intervals.size, 0);
+});
+
+test('all 500 tracks remain accessible through bounded pages and long UTF-8 filename search', async () => {
+  const h = harness();
+  const files = Array.from({length: 500}, (_, index) => ({name: `第${String(index + 1).padStart(3, '0')}首_知识点"复习"_${'长标题'.repeat(20)}.mp3`, size: 4294967295, format: 'MP3', index}));
+  h.setAudio({state: 'playing', file: files[499].name, track_count: 500, track_index: 499, total: 200}, files);
+  h.run('renderAudioStatus()');
+  assert.equal(h.elements.get('npQueue').textContent, '第 500 首 / 共 500 首');
+  const visibleIndices = new Set();
+  for (let page = 0; page < 20; ++page) {
+    const rendered = h.elements.get('audioList').innerHTML;
+    const indices = [...rendered.matchAll(/data-index="(\d+)"/g)].map(match => Number(match[1]));
+    assert.equal(indices.length, 25);
+    assert.ok(rendered.length < 16000, 'Only one page of long names belongs in the DOM');
+    indices.forEach(index => visibleIndices.add(index));
+    if (page < 19) h.run('changeAudioPage(1)');
+  }
+  assert.equal(visibleIndices.size, 500);
+  assert.equal(h.elements.get('audioPageNext').disabled, true);
+  assert.match(h.elements.get('audioList').innerHTML, /data-index="499"/);
+  h.run('filterAudio("第500首")');
+  assert.equal(h.run('audioPage'), 0);
+  assert.equal([...h.elements.get('audioList').innerHTML.matchAll(/data-index=/g)].length, 1);
+  assert.match(h.elements.get('audioList').innerHTML, /&quot;复习&quot;/);
+  await h.run('playAt(499)');
+  assert.equal(lastAudioAction(h).file, files[499].name);
+  h.run('filterAudio("没有这个文件")');
+  assert.match(h.elements.get('audioList').innerHTML, /没有匹配/);
+  assert.equal(h.elements.get('audioPagePrev').disabled, true);
+  assert.equal(h.elements.get('audioPageNext').disabled, true);
+});
+
+test('progress polling does not refetch or rebuild the 500-track library', async () => {
+  const h = harness();
+  const files = Array.from({length: 500}, (_, index) => ({name: `track-${index}.mp3`, size: 1024, format: 'MP3'}));
+  h.setAudio({state: 'playing', file: files[499].name, track_count: 500, track_index: 499, elapsed: 1, total: 200}, files);
+  h.run('renderAudioStatus()');
+  const writes = h.elements.get('audioList').htmlWrites;
+  for (let elapsed = 2; elapsed <= 21; ++elapsed) {
+    h.context.playerStatus.elapsed = elapsed;
+    await h.run('refreshAudioStatus()');
+  }
+  assert.equal(h.elements.get('audioList').htmlWrites, writes);
+  assert.equal(h.requests.filter(request => request.url === '/api/audio').length, 0);
+  assert.equal(h.elements.get('npElapsed').textContent, '0:21');
+  h.context.playerStatus.file = files[498].name;
+  await h.run('refreshAudioStatus()');
+  assert.equal([...h.elements.get('audioList').innerHTML.matchAll(/data-index=/g)].length, 25);
+});
+
+test('slow status and library responses coalesce instead of queuing repeated polls', async () => {
+  const h = harness(); h.setAudio({track_count: 2}, playerFiles);
+  let releaseStatus, releaseList;
+  h.context.fetch = (url, options) => {
+    h.requests.push({url, options});
+    return new Promise(resolve => {
+      if (url === '/api/audio/status') releaseStatus = () => resolve({ok: true, json: async () => h.context.playerStatus});
+      else releaseList = () => resolve({ok: true, json: async () => playerFiles});
+    });
+  };
+  const polls = Array.from({length: 8}, () => h.run('refreshAudioStatus()'));
+  assert.equal(h.requests.length, 1);
+  releaseStatus(); await Promise.all(polls);
+  const lists = Array.from({length: 8}, () => h.run('refreshAudioList()'));
+  assert.equal(h.requests.filter(request => request.url === '/api/audio').length, 1);
+  releaseList(); await Promise.all(lists);
+  assert.equal(h.run('audioStatusPromise'), null);
+  assert.equal(h.run('audioLibraryPromise'), null);
+});
+
+test('paging and searching preserve a pending seek while a new play request cancels it', async () => {
+  const h = harness();
+  const files = Array.from({length: 500}, (_, index) => ({name: `track-${index}.mp3`, size: 1024, format: 'MP3'}));
+  h.setAudio({state: 'playing', file: files[0].name, track_count: 500, track_index: 0, total: 200}, files);
+  h.run('seekAudio(50);changeAudioPage(1);filterAudio("track-499")');
+  assert.equal(h.requests.length, 0);
+  await h.fireTimer(400);
+  assert.deepEqual(lastAudioAction(h), {action: 'audio_seek', seconds: 100});
+  h.requests.length = 0;
+  h.run('seekAudio(75)');
+  await h.run('playAt(499)');
+  // The accepted action can precede a new status snapshot; even while the
+  // previous file remains reported, its old drag must not enter the queue.
+  assert.equal(h.context.playerStatus.file, files[0].name);
+  assert.equal([...h.timers.values()].filter(timer => timer.delay === 400).length, 0);
+  assert.equal(h.requests.filter(request => request.options?.body?.includes('audio_seek')).length, 0);
+  assert.equal(lastAudioAction(h).file, files[499].name);
+});
+
+test('the music tab polls only audio status and leaving it resumes full model refresh', async () => {
+  const h = harness(); h.setState(fixture());
+  h.context.fullRefreshes = [];
+  h.run('refresh=async()=>{fullRefreshes.push(activePage);syncForms()};initialize()');
+  const fullTimer = [...h.intervals.values()].find(timer => timer.delay === 10000);
+  assert.ok(fullTimer);
+  h.run('activePage="audio"');
+  await fullTimer.callback();
+  assert.deepEqual(plain(h.context.fullRefreshes), ['dashboard']);
+  h.value('sdn', '尚未保存的名称'); h.run('markDirty("settingsForm");show("settings")');
+  assert.deepEqual(plain(h.context.fullRefreshes), ['dashboard', 'settings']);
+  assert.equal(h.elements.get('sdn').value, '尚未保存的名称');
+  await fullTimer.callback();
+  assert.deepEqual(plain(h.context.fullRefreshes), ['dashboard', 'settings', 'settings']);
 });

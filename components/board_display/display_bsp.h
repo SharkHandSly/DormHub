@@ -59,6 +59,9 @@ class DisplayPort {
     void RLCD_Init();
     void RLCD_ColorClear(uint8_t color);
     void RLCD_Display();
+    bool RLCD_WriteRgb565(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                         const uint16_t *source, size_t source_stride,
+                         size_t source_capacity);
 	#if (AlgorithmOptimization != 3)
     void RLCD_SetPortraitPixel(uint16_t x, uint16_t y, uint8_t color);      //竖屏显示
     void RLCD_SetLandscapePixel(uint16_t x, uint16_t y, uint8_t color);     //横屏显示

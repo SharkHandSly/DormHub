@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <stdint.h>
 #include "esp_codec_dev.h"
 
 #ifdef __cplusplus
@@ -96,6 +97,10 @@ int init_codec(codec_init_cfg_t *cfg);
  *       - Others  Playback `esp_codec_dev` handle
  */
 esp_codec_dev_handle_t get_playback_handle(void);
+
+// Monotonic I2S TX refill queue overflow count, including deliberate idle time.
+// Audio diagnostics compare it only between uninterrupted file writes.
+uint32_t get_playback_refill_overflows(void);
 
 /**
  * @brief  Get `esp_codec_dev` handle for record

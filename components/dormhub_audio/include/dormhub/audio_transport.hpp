@@ -23,12 +23,14 @@ public:
     // stop(). The returned value is this caller's ticket.
     uint32_t begin() {
         paused_ = false;
+        seek_target_ = kNoSeek;
         return ++generation_;
     }
 
     // Ends the current item and invalidates every in-flight begin().
     void stop() {
         paused_ = false;
+        seek_target_ = kNoSeek;
         ++generation_;
     }
 

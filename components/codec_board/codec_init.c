@@ -21,6 +21,7 @@
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
 #include "driver/sdmmc_defs.h"
+#include "esp_attr.h"
 
 #define TAG "CODEC_INIT"
 
@@ -50,6 +51,30 @@ static bool                    i2c_inited[MAX_I2C_NUM];
 static i2c_master_bus_handle_t i2c_bus_handle[MAX_I2C_NUM];
 static i2s_keep_t             *i2s_keep[MAX_I2S_NUM];
 static codec_res_t             codec_res;
+static portMUX_TYPE refill_counter_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t refill_overflows;
+
+uint32_t get_playback_refill_overflows(void)
+{
+    portENTER_CRITICAL(&refill_counter_mux);
+    uint32_t result = refill_overflows;
+    portEXIT_CRITICAL(&refill_counter_mux);
+    return result;
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+static bool IRAM_ATTR playback_refill_overflow(i2s_chan_handle_t channel,
+                                             i2s_event_data_t *event, void *ctx)
+{
+    (void)channel;
+    (void)event;
+    (void)ctx;
+    portENTER_CRITICAL_ISR(&refill_counter_mux);
+    ++refill_overflows;
+    portEXIT_CRITICAL_ISR(&refill_counter_mux);
+    return false;
+}
+#endif
 
 static int _i2c_init(uint8_t port)
 {
@@ -252,6 +277,13 @@ static int _i2s_init(uint8_t port, esp_codec_dev_type_t dev_type, codec_init_cfg
     }
     // Enable I2S here for maybe some codec need I2S clock to set register correctly
     if (i2s_keep[port]->tx_handle) {
+        const i2s_event_callbacks_t callbacks = {
+            .on_send_q_ovf = playback_refill_overflow,
+        };
+        if (i2s_channel_register_event_callback(i2s_keep[port]->tx_handle,
+                                                &callbacks, NULL) != ESP_OK) {
+            return -1;
+        }
         i2s_channel_enable(i2s_keep[port]->tx_handle);
     }
     if (i2s_keep[port]->rx_handle) {

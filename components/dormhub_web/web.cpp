@@ -2,6 +2,7 @@
 #include "dormhub/management.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include "dormhub/board.hpp"
 #include "dormhub/academic.hpp"
 #include "dormhub/audio.hpp"
+#include "dormhub/player.hpp"
 #include "dormhub/daily.hpp"
 #include "dormhub/event.hpp"
 #include "dormhub/event_bus.hpp"
@@ -39,30 +41,33 @@ namespace {
 
 constexpr char kTag[] = "web";
 constexpr size_t kMaxImportBytes = 64 * 1024;
-constexpr size_t kMaxPlaybackName = 96;
+constexpr size_t kMaxPlaybackName = audio::kPlaybackNameCapacity;
 httpd_handle_t s_server;
 char s_ssid[33]{};
 bool s_running;
 std::atomic_bool s_station_connected{false};
-std::atomic_bool s_playback_task{false};
-
-struct PlaybackRequest { char name[96]; bool mp3; };
-
-void playback_task(void* argument) {
-    auto* request = static_cast<PlaybackRequest*>(argument);
-    // A replaced track needs a moment to unwind: stop_playback only bumps the
-    // generation, and the outgoing loop clears the file-playback claim as it
-    // exits. Retry briefly instead of reporting a spurious failure to the user.
-    esp_err_t result = ESP_ERR_INVALID_STATE;
-    for (int attempt = 0; attempt < 20 && result == ESP_ERR_INVALID_STATE; ++attempt) {
-        if (attempt != 0) vTaskDelay(pdMS_TO_TICKS(25));
-        result = request->mp3 ? audio::play_mp3(request->name)
-                              : audio::play_wav(request->name);
+const char* player_error(esp_err_t error) {
+    switch (error) {
+        case ESP_OK: return "";
+        case ESP_ERR_NOT_FOUND: return "SD 卡或音频文件不可用，请检查后刷新曲库";
+        case ESP_ERR_INVALID_STATE: return "音频设备不可用或播放被闹钟、录音中断";
+        case ESP_ERR_NOT_SUPPORTED: return "音频格式无法解码，请使用 MP3 或 16 位 PCM WAV";
+        case ESP_ERR_INVALID_RESPONSE: return "音频文件为空、损坏或不完整";
+        case ESP_ERR_TIMEOUT: return "音频或 SD 卡响应超时";
+        case ESP_ERR_NO_MEM: return "播放器内存不足";
+        case ESP_ERR_INVALID_ARG: return "曲目或播放参数无效";
+        default: return "音频读取、输出或设置保存失败";
     }
-    if (result != ESP_OK) ESP_LOGW(kTag, "audio playback failed: %s", esp_err_to_name(result));
-    std::free(request);
-    s_playback_task = false;
-    vTaskDelete(nullptr);
+}
+
+esp_err_t player_action_response(httpd_req_t* request, esp_err_t result) {
+    if (result != ESP_OK) {
+        httpd_resp_set_status(request, result == ESP_ERR_INVALID_ARG ? "400 Bad Request"
+                                                                   : "409 Conflict");
+        return httpd_resp_sendstr(request, player_error(result));
+    }
+    httpd_resp_set_type(request, "application/json");
+    return httpd_resp_sendstr(request, "{\"accepted\":true}");
 }
 
 void wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
@@ -152,29 +157,62 @@ esp_err_t state_handler(httpd_req_t* request) {
 
 esp_err_t audio_list_handler(httpd_req_t* request) {
     if (!allowed_request(request)) return reject_unauthorized(request);
-    storage::AudioEntry entries[32]{};
-    const size_t count = storage::list_audio_files(entries, std::size(entries));
-    cJSON* root = cJSON_CreateArray();
-    if (root == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
-    for (size_t index = 0; index < count; ++index) {
-        cJSON* item = cJSON_CreateObject();
-        cJSON_AddStringToObject(item, "name", entries[index].name);
-        cJSON_AddNumberToObject(item, "size", entries[index].size);
-        cJSON_AddStringToObject(item, "format", entries[index].mp3 ? "MP3" : "WAV");
-        cJSON_AddItemToArray(root, item);
-    }
-    char* json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (json == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    const size_t reported_count = player::status().track_count;
+    const size_t count = reported_count < player::kLibraryCapacity ? reported_count
+                                                                 : player::kLibraryCapacity;
+    // Keep HTTP memory bounded by one entry and one chunk, even for a full
+    // library. library_entry() releases the player lock before network writes.
+    char chunk[2048];
+    size_t used = 1;
+    chunk[0] = '[';
+    bool sent = false, first = true;
     httpd_resp_set_type(request, "application/json");
-    const esp_err_t result = httpd_resp_sendstr(request, json);
-    std::free(json);
-    return result;
+    const auto flush = [&]() {
+        const esp_err_t result = httpd_resp_send_chunk(request, chunk, used);
+        if (result == ESP_OK) { used = 0; sent = true; }
+        return result;
+    };
+    const auto out_of_memory = [&]() {
+        return sent ? ESP_ERR_NO_MEM : httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                                          "内存不足");
+    };
+    for (size_t index = 0; index < count; ++index) {
+        storage::AudioEntry entry{};
+        const esp_err_t entry_result = player::library_entry(static_cast<uint16_t>(index), &entry);
+        if (entry_result != ESP_OK) {
+            return sent ? entry_result : httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                                             "曲库已变化，请重试");
+        }
+        cJSON* item = cJSON_CreateObject();
+        if (item == nullptr) return out_of_memory();
+        const bool complete = cJSON_AddStringToObject(item, "name", entry.name) != nullptr &&
+            cJSON_AddNumberToObject(item, "size", entry.size) != nullptr &&
+            cJSON_AddStringToObject(item, "format", entry.mp3 ? "MP3" : "WAV") != nullptr &&
+            cJSON_AddNumberToObject(item, "index", index) != nullptr;
+        char* json = complete ? cJSON_PrintUnformatted(item) : nullptr;
+        cJSON_Delete(item);
+        if (json == nullptr) return out_of_memory();
+        const size_t length = std::strlen(json);
+        if (length + 2 > sizeof(chunk)) { std::free(json); return ESP_ERR_INVALID_SIZE; }
+        if (used + length + (first ? 0 : 1) + 1 > sizeof(chunk)) {
+            const esp_err_t result = flush();
+            if (result != ESP_OK) { std::free(json); return result; }
+        }
+        if (!first) chunk[used++] = ',';
+        std::memcpy(chunk + used, json, length);
+        used += length;
+        first = false;
+        std::free(json);
+    }
+    chunk[used++] = ']';
+    const esp_err_t result = flush();
+    return result == ESP_OK ? httpd_resp_send_chunk(request, nullptr, 0) : result;
 }
 
 esp_err_t audio_status_handler(httpd_req_t* request) {
     if (!allowed_request(request)) return reject_unauthorized(request);
-    const audio::PlaybackStatus status = audio::playback_status();
+    const player::Status service = player::status();
+    const audio::PlaybackStatus& status = service.playback;
     const char* state = status.state == audio::PlaybackState::kPlaying ? "playing"
                         : status.state == audio::PlaybackState::kPaused ? "paused"
                                                                        : "idle";
@@ -184,8 +222,28 @@ esp_err_t audio_status_handler(httpd_req_t* request) {
     cJSON_AddStringToObject(root, "file", status.name);
     cJSON_AddNumberToObject(root, "elapsed", status.elapsed_seconds);
     cJSON_AddNumberToObject(root, "total", status.total_seconds);
-    cJSON_AddNumberToObject(root, "volume", status.volume_percent);
+    uint8_t saved_volume = status.volume_percent;
+    bool muted = false;
+    Model& model = Model::instance();
+    if (model.lock() == ESP_OK) {
+        saved_volume = model.state().settings.volume_percent;
+        muted = model.state().settings.muted != 0;
+        model.unlock();
+    }
+    cJSON_AddNumberToObject(root, "volume", saved_volume);
+    cJSON_AddBoolToObject(root, "muted", muted);
+    cJSON_AddNumberToObject(root, "effective_volume", status.volume_percent);
     cJSON_AddBoolToObject(root, "supported", audio::available());
+    cJSON_AddBoolToObject(root, "loading", service.loading);
+    cJSON_AddBoolToObject(root, "sd_online", service.sd_online);
+    cJSON_AddNumberToObject(root, "mode", static_cast<uint8_t>(service.mode));
+    cJSON_AddStringToObject(root, "mode_name", player::mode_name(service.mode));
+    cJSON_AddNumberToObject(root, "track_count", service.track_count);
+    const int index = service.current_index == player::kNoTrack ? -1 : service.current_index;
+    cJSON_AddNumberToObject(root, "current_index", index);
+    cJSON_AddNumberToObject(root, "track_index", index);
+    cJSON_AddStringToObject(root, "error", player_error(service.last_error));
+    cJSON_AddNumberToObject(root, "error_code", service.last_error);
     char* json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (json == nullptr) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
@@ -349,7 +407,7 @@ esp_err_t import_handler(httpd_req_t* request) {
 
 esp_err_t action_handler(httpd_req_t* request) {
     if (!allowed_request(request)) return reject_unauthorized(request);
-    char buffer[384]{};
+    char buffer[512]{};
     size_t length = 0;
     const esp_err_t receive_result = receive_body(request, buffer, sizeof(buffer), &length);
     if (receive_result != ESP_OK) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请求过大");
@@ -360,81 +418,75 @@ esp_err_t action_handler(httpd_req_t* request) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缺少 action");
     }
     if (std::strcmp(action->valuestring, "audio_stop") == 0) {
-        audio::stop_playback();
+        player::stop();
         cJSON_Delete(root);
-        return httpd_resp_sendstr(request, "{\"accepted\":true}");
+        return player_action_response(request, ESP_OK);
     }
-    if (std::strcmp(action->valuestring, "audio_pause") == 0) {
-        audio::pause_playback();
-        cJSON_Delete(root);
-        return httpd_resp_sendstr(request, "{\"accepted\":true}");
-    }
-    if (std::strcmp(action->valuestring, "audio_resume") == 0) {
-        audio::resume_playback();
-        cJSON_Delete(root);
-        return httpd_resp_sendstr(request, "{\"accepted\":true}");
-    }
-    if (std::strcmp(action->valuestring, "audio_seek") == 0) {
+    esp_err_t player_result = ESP_OK;
+    bool player_action = true;
+    if (std::strcmp(action->valuestring, "audio_pause") == 0) player_result = player::pause();
+    else if (std::strcmp(action->valuestring, "audio_resume") == 0) player_result = player::resume();
+    else if (std::strcmp(action->valuestring, "audio_toggle") == 0) player_result = player::toggle();
+    else if (std::strcmp(action->valuestring, "audio_next") == 0) player_result = player::next();
+    else if (std::strcmp(action->valuestring, "audio_previous") == 0) player_result = player::previous();
+    else if (std::strcmp(action->valuestring, "audio_refresh") == 0) player_result = player::refresh_library();
+    else if (std::strcmp(action->valuestring, "audio_seek") == 0) {
         const cJSON* seconds = cJSON_GetObjectItemCaseSensitive(root, "seconds");
-        if (!cJSON_IsNumber(seconds) || seconds->valuedouble < 0 ||
-            seconds->valuedouble > 24 * 3600) {
-            cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "跳转位置无效");
-        }
-        audio::seek_playback(static_cast<uint32_t>(seconds->valuedouble));
-        cJSON_Delete(root);
-        return httpd_resp_sendstr(request, "{\"accepted\":true}");
-    }
-    if (std::strcmp(action->valuestring, "audio_play") == 0) {
+        if (!cJSON_IsNumber(seconds) || !std::isfinite(seconds->valuedouble) ||
+            std::floor(seconds->valuedouble) != seconds->valuedouble ||
+            seconds->valuedouble < 0 || seconds->valuedouble > 24 * 3600)
+            player_result = ESP_ERR_INVALID_ARG;
+        else player_result = player::seek(static_cast<uint32_t>(seconds->valuedouble));
+    } else if (std::strcmp(action->valuestring, "audio_play") == 0) {
         const cJSON* file = cJSON_GetObjectItemCaseSensitive(root, "file");
-        if (!cJSON_IsString(file) || file->valuestring[0] == '\0' ||
-            std::strlen(file->valuestring) >= kMaxPlaybackName ||
-            std::strstr(file->valuestring, "..") != nullptr || std::strchr(file->valuestring, '/') != nullptr) {
-            cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "文件名无效");
+        if (!cJSON_IsString(file) || file->valuestring == nullptr ||
+            std::strlen(file->valuestring) >= kMaxPlaybackName) player_result = ESP_ERR_INVALID_ARG;
+        else player_result = player::play(file->valuestring);
+    } else if (std::strcmp(action->valuestring, "audio_mode") == 0) {
+        const cJSON* mode = cJSON_GetObjectItemCaseSensitive(root, "mode");
+        if (!cJSON_IsNumber(mode) || !std::isfinite(mode->valuedouble) ||
+            std::floor(mode->valuedouble) != mode->valuedouble ||
+            mode->valuedouble < 0 || mode->valuedouble > 3) player_result = ESP_ERR_INVALID_ARG;
+        else player_result = player::set_mode(static_cast<player::Mode>(static_cast<uint8_t>(mode->valuedouble)));
+    } else if (std::strcmp(action->valuestring, "audio_volume") == 0 ||
+               std::strcmp(action->valuestring, "audio_mute") == 0) {
+        const bool mute_action = std::strcmp(action->valuestring, "audio_mute") == 0;
+        const cJSON* volume = cJSON_GetObjectItemCaseSensitive(root, "volume");
+        const cJSON* muted = cJSON_GetObjectItemCaseSensitive(root, "muted");
+        if (mute_action ? !cJSON_IsBool(muted)
+                        : (!cJSON_IsNumber(volume) || !std::isfinite(volume->valuedouble) ||
+            std::floor(volume->valuedouble) != volume->valuedouble ||
+            volume->valuedouble < 0 || volume->valuedouble > 100)) player_result = ESP_ERR_INVALID_ARG;
+        else {
+            Model& model = Model::instance();
+            player_result = model.lock();
+            if (player_result == ESP_OK) {
+                // Model uses a recursive mutex. Keep the read/modify/save in
+                // one lock so a simultaneous device volume or mute change
+                // cannot be replaced by a stale settings snapshot.
+                auto settings = model.state().settings;
+                if (mute_action) settings.muted = cJSON_IsTrue(muted);
+                else {
+                    settings.volume_percent = static_cast<uint8_t>(volume->valuedouble);
+                    settings.muted = 0;
+                }
+                player_result = model.set_settings(settings);
+                model.unlock();
+                if (player_result == ESP_OK) {
+                    player_result = audio::apply_settings();
+                    (void)storage::sync_model_files();
+                    Event event{};
+                    event.type = EventType::kStorageChanged;
+                    event.source = EventSource::kStorage;
+                    event.timestamp_us = esp_timer_get_time();
+                    (void)EventBus::instance().publish(event, 0);
+                }
+            }
         }
-        const size_t file_length = std::strlen(file->valuestring);
-        const bool mp3 = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".mp3") == 0;
-        const bool wav = file_length >= 4 && strcasecmp(file->valuestring + file_length - 4, ".wav") == 0;
-        // Report the two reasons separately: the page used to show one message
-        // for both, so a user pressing play on a second track could not tell a
-        // busy player from a file the firmware cannot decode.
-        if (!mp3 && !wav) {
-            cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "只支持 WAV 和 MP3");
-        }
-        if (!audio::available()) {
-            cJSON_Delete(root);
-            httpd_resp_set_status(request, "503 Service Unavailable");
-            return httpd_resp_sendstr(request, "音频设备不可用");
-        }
-        // Claim the player before stopping, so a rejected request (another play
-        // is already switching) cannot kill the item that is currently playing.
-        bool expected_idle = false;
-        if (!s_playback_task.compare_exchange_strong(expected_idle, true)) {
-            cJSON_Delete(root);
-            httpd_resp_set_status(request, "409 Conflict");
-            return httpd_resp_sendstr(request, "播放器正在切换，请稍后重试");
-        }
-        // Claimed: bumping the generation ends the current item, and the new
-        // task replaces it.
-        audio::stop_playback();
-        auto* playback = static_cast<PlaybackRequest*>(std::malloc(sizeof(PlaybackRequest)));
-        if (playback == nullptr) {
-            s_playback_task = false;
-            cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
-        }
-        std::memcpy(playback->name, file->valuestring, file_length + 1);
-        playback->mp3 = mp3;
-        if (xTaskCreate(playback_task, "dormhub_player", 8192, playback, 4, nullptr) != pdPASS) {
-            s_playback_task = false;
-            std::free(playback);
-            cJSON_Delete(root);
-            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法启动播放器");
-        }
+    } else player_action = false;
+    if (player_action) {
         cJSON_Delete(root);
-        return httpd_resp_sendstr(request, "{\"accepted\":true}");
+        return player_action_response(request, player_result);
     }
     uint32_t command = 0;
     if (std::strcmp(action->valuestring, "task_toggle") == 0) command = 1;

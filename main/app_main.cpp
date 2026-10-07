@@ -1,11 +1,16 @@
 #include <algorithm>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <fcntl.h>
 #include <sys/time.h>
+#include <unistd.h>
 
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_err.h"
@@ -15,6 +20,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "time_sync.hpp"
+#include "player_navigation.hpp"
 
 #include "dormhub/board.hpp"
 #include "dormhub/ble.hpp"
@@ -29,6 +35,7 @@
 #include "dormhub/ota.hpp"
 #include "dormhub/platform.hpp"
 #include "dormhub/power.hpp"
+#include "dormhub/player.hpp"
 #include "dormhub/scheduler.hpp"
 #include "dormhub/storage.hpp"
 #include "dormhub/ui.hpp"
@@ -147,6 +154,11 @@ public:
         // The RGB/SPI display driver needs DMA-capable internal memory too, so
         // reserve its buffers before the radio and speech stacks start.
         ESP_RETURN_ON_ERROR(dormhub::ui::initialize(), kTag, "UI init failed");
+        const esp_err_t player_result = dormhub::player::initialize();
+        if (player_result != ESP_OK) {
+            ESP_LOGW(kTag, "music player unavailable: %s", esp_err_to_name(player_result));
+        }
+        state_.page = dormhub::ui::Page::kMusic;
         // The ESP32-S3 cannot fit the display DMA pool, SoftAP, BLE controller
         // and ESP-SR in internal RAM at the same time.  SoftAP is the default
         // provisioning channel; disabling it in settings selects BLE on the
@@ -193,11 +205,27 @@ public:
     }
 
     void run() {
+        // USB is the secondary logging console in the board configuration;
+        // stdin belongs to UART0, so read USB's existing VFS device explicitly.
+        // Nonblocking VFS reads require the driver's RX ring buffer on IDF 5.5.1.
+        esp_err_t console_result = ESP_OK;
+        if (!usb_serial_jtag_is_driver_installed()) {
+            usb_serial_jtag_driver_config_t config{};
+            config.tx_buffer_size = 256;
+            config.rx_buffer_size = 256;
+            console_result = usb_serial_jtag_driver_install(&config);
+        }
+        if (console_result == ESP_OK) {
+            usb_serial_jtag_vfs_use_driver();
+            temperature_console_fd_ = open("/dev/secondary", O_RDONLY | O_NONBLOCK);
+        }
+        if (temperature_console_fd_ < 0) ESP_LOGW(kTag, "USB temperature console unavailable");
         int64_t last_second = esp_timer_get_time();
         int64_t last_environment = 0;
         int64_t last_battery = 0;
         int64_t last_log = 0;
         while (true) {
+            poll_temperature_console();
             dormhub::Event event{};
             if (dormhub::EventBus::instance().receive(event, pdMS_TO_TICKS(100)) == ESP_OK) {
                 handle_event(event);
@@ -212,7 +240,8 @@ public:
                 dormhub::daily::tick(daily_now, dormhub::web::station_connected());
                 // The elapsed readout advances once a second, and the UI only
                 // repaints when dirty, so playback needs to keep it marked.
-                if (dormhub::audio::playback_active()) dirty_ = true;
+                if (state_.page == dormhub::ui::Page::kMusic ||
+                    dormhub::audio::playback_active()) dirty_ = true;
             }
             if (now_us - last_environment >= 10000000) {
                 last_environment = now_us;
@@ -244,6 +273,244 @@ public:
     }
 
 private:
+    static const char* player_error_text(esp_err_t error) {
+        switch (error) {
+            case ESP_OK: return "";
+            case ESP_ERR_NOT_FOUND: return "找不到可播放的曲目";
+            case ESP_ERR_NOT_SUPPORTED: return "音频格式不支持";
+            case ESP_ERR_INVALID_STATE: return "播放器暂不可用";
+            case ESP_ERR_INVALID_ARG: return "曲目或播放位置无效";
+            case ESP_ERR_NO_MEM: return "播放器内存不足";
+            case ESP_ERR_TIMEOUT: return "设备忙，请稍后重试";
+            default: return "播放失败，请检查音频文件";
+        }
+    }
+
+    void refresh_player_view() {
+        const auto snapshot = dormhub::player::status();
+        if (player_user_error_ != ESP_OK && esp_timer_get_time() - player_error_at_us_ > 5000000) {
+            player_user_error_ = ESP_OK;
+        }
+        state_.playback_state = static_cast<uint8_t>(snapshot.playback.state);
+        state_.playback_elapsed_seconds = snapshot.playback.elapsed_seconds;
+        state_.playback_total_seconds = snapshot.playback.total_seconds;
+        strlcpy(state_.playback_name, snapshot.playback.name, sizeof(state_.playback_name));
+        state_.playback_track_index = snapshot.current_index;
+        state_.playback_track_count = snapshot.track_count;
+        state_.playback_mode = static_cast<uint8_t>(snapshot.mode);
+        state_.playback_loading = snapshot.loading;
+        state_.playback_available = dormhub::audio::available();
+        state_.playback_sd_online = snapshot.sd_online;
+        const auto error = player_user_error_ != ESP_OK ? player_user_error_ : snapshot.last_error;
+        strlcpy(state_.playback_error, player_error_text(error), sizeof(state_.playback_error));
+        player_navigation_.reconcile(snapshot.track_count);
+        state_.player_control = player_navigation_.control;
+        state_.player_library_view = player_navigation_.library;
+        state_.player_library_cursor = player_navigation_.cursor;
+        state_.player_library_top = player_navigation_.top(snapshot.track_count);
+        for (uint16_t row = 0; row < 4; ++row) {
+            dormhub::storage::AudioEntry entry{};
+            if (dormhub::player::library_entry(state_.player_library_top + row, &entry) == ESP_OK) {
+                strlcpy(state_.player_library_names[row], entry.name,
+                        sizeof(state_.player_library_names[row]));
+            } else state_.player_library_names[row][0] = '\0';
+        }
+        if (state_.playback_name[0] == '\0' && snapshot.current_index < snapshot.track_count) {
+            dormhub::storage::AudioEntry entry{};
+            if (dormhub::player::library_entry(snapshot.current_index, &entry) == ESP_OK) {
+                strlcpy(state_.playback_name, entry.name, sizeof(state_.playback_name));
+            }
+        }
+    }
+
+    esp_err_t adjust_player_volume(int change, bool toggle_mute = false) {
+        auto& model = dormhub::Model::instance();
+        esp_err_t result = model.lock();
+        if (result != ESP_OK) return result;
+        auto settings = model.state().settings;
+        if (toggle_mute) settings.muted = settings.muted == 0;
+        else settings.volume_percent = static_cast<uint8_t>(
+            std::clamp(static_cast<int>(settings.volume_percent) + change, 0, 100));
+        result = model.set_settings(settings);
+        model.unlock();
+        if (result == ESP_OK) result = dormhub::audio::apply_settings();
+        return result;
+    }
+
+    void execute_player_control() {
+        const auto snapshot = dormhub::player::status();
+        if (player_navigation_.library) {
+            player_navigation_.reconcile(snapshot.track_count);
+            if (player_navigation_.cursor < snapshot.track_count) {
+                player_user_error_ = dormhub::player::play_index(player_navigation_.cursor);
+                if (player_user_error_ == ESP_OK) {
+                    player_navigation_.library = false;
+                    player_navigation_.control = 0;
+                }
+            } else if (player_navigation_.cursor == snapshot.track_count) {
+                player_user_error_ = dormhub::player::refresh_library();
+                player_navigation_.reconcile(dormhub::player::status().track_count);
+            } else {
+                player_navigation_.library = false;
+                player_user_error_ = ESP_OK;
+            }
+            return;
+        }
+        using Control = dormhub::ui::PlayerControl;
+        player_user_error_ = ESP_OK;
+        switch (static_cast<Control>(player_navigation_.control)) {
+            case Control::kPlayPause: player_user_error_ = dormhub::player::toggle(); break;
+            case Control::kPrevious: player_user_error_ = dormhub::player::previous(); break;
+            case Control::kNext: player_user_error_ = dormhub::player::next(); break;
+            case Control::kSeekBack:
+                if (snapshot.loading || snapshot.playback.total_seconds == 0) {
+                    player_user_error_ = ESP_ERR_INVALID_STATE;
+                    break;
+                }
+                player_user_error_ = dormhub::player::seek(snapshot.playback.elapsed_seconds > 10
+                    ? snapshot.playback.elapsed_seconds - 10 : 0);
+                break;
+            case Control::kSeekForward:
+                if (snapshot.loading || snapshot.playback.total_seconds == 0) {
+                    player_user_error_ = ESP_ERR_INVALID_STATE;
+                    break;
+                }
+                player_user_error_ = dormhub::player::seek(static_cast<uint32_t>(
+                    std::min<uint64_t>(static_cast<uint64_t>(snapshot.playback.elapsed_seconds) + 10,
+                                      snapshot.playback.total_seconds)));
+                break;
+            case Control::kVolumeDown: player_user_error_ = adjust_player_volume(-10); break;
+            case Control::kVolumeUp: player_user_error_ = adjust_player_volume(10); break;
+            case Control::kMute: player_user_error_ = adjust_player_volume(0, true); break;
+            case Control::kMode:
+                player_user_error_ = dormhub::player::set_mode(static_cast<dormhub::player::Mode>(
+                    (static_cast<unsigned>(snapshot.mode) + 1U) % 4U));
+                break;
+            case Control::kLibrary:
+                player_user_error_ = dormhub::player::refresh_library();
+                {
+                    const auto library = dormhub::player::status();
+                    player_navigation_.open_library(library.track_count, library.current_index);
+                }
+                break;
+            case Control::kStop: dormhub::player::stop(); break;
+            case Control::kOverview: state_.page = dormhub::ui::Page::kHome; break;
+            default: break;
+        }
+    }
+
+    void report_temperature() {
+        const auto& reading = dormhub::environment::current();
+        ESP_LOGI(kTag, "temperature raw_centi=%" PRIi32 " offset_centi=%" PRIi32
+                 " corrected_centi=%" PRIi32 " humidity_centi=%" PRIu32 " valid=%d",
+                 dormhub::environment::raw_temperature_centi_c(),
+                 dormhub::environment::temperature_offset_centi_c(),
+                 reading.temperature_centi_c, reading.humidity_centi_percent,
+                 reading.valid ? 1 : 0);
+    }
+
+    void handle_usb_command() {
+        if (std::strcmp(temperature_command_, "AUDIO READ") == 0) {
+            const auto stats = dormhub::audio::stream_diagnostics();
+            ESP_LOGI(kTag, "audio rate=%lu writes=%lu refill_overflows=%lu"
+                     " decode_max_us=%lu sd_max_us=%lu feed_gap_max_us=%lu",
+                     static_cast<unsigned long>(stats.sample_rate),
+                     static_cast<unsigned long>(stats.writes),
+                     static_cast<unsigned long>(stats.refill_overflows),
+                     static_cast<unsigned long>(stats.max_decode_us),
+                     static_cast<unsigned long>(stats.max_sd_read_us),
+                     static_cast<unsigned long>(stats.max_feed_gap_us));
+            return;
+        }
+        if (std::strcmp(temperature_command_, "PLAYER READ") == 0) {
+            refresh_model_view();
+            ESP_LOGI(kTag, "player page=%u control=%u library=%d cursor=%u state=%u mode=%u"
+                     " index=%u count=%u loading=%d sd=%d available=%d alarm=%d reminder=%d confirmation=%d"
+                     " elapsed=%lu total=%lu"
+                     " volume=%u muted=%d dma_free=%u dma_largest=%u error=%s name=%s",
+                     static_cast<unsigned>(state_.page), state_.player_control,
+                     state_.player_library_view, state_.player_library_cursor,
+                     state_.playback_state, state_.playback_mode, state_.playback_track_index,
+                     state_.playback_track_count, state_.playback_loading, state_.playback_sd_online,
+                     state_.playback_available, state_.alarm_ringing, state_.reminder_ringing,
+                     state_.focus_completion_pending,
+                     static_cast<unsigned long>(state_.playback_elapsed_seconds),
+                     static_cast<unsigned long>(state_.playback_total_seconds),
+                     state_.volume_percent, state_.muted,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                     static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA)),
+                     state_.playback_error, state_.playback_name);
+            return;
+        }
+        if (std::strncmp(temperature_command_, "UI ", 3) == 0) {
+            dormhub::board::InputAction action;
+            const char* name = temperature_command_ + 3;
+            if (std::strcmp(name, "NEXT") == 0) action = dormhub::board::InputAction::kNext;
+            else if (std::strcmp(name, "PREVIOUS") == 0) action = dormhub::board::InputAction::kRotateLeft;
+            else if (std::strcmp(name, "PRIMARY") == 0) action = dormhub::board::InputAction::kPrimary;
+            else if (std::strcmp(name, "MENU") == 0) action = dormhub::board::InputAction::kMenu;
+            else if (std::strcmp(name, "LONG") == 0) action = dormhub::board::InputAction::kVoiceStart;
+            else return;
+            dormhub::Event event{};
+            event.type = dormhub::EventType::kInput;
+            event.source = dormhub::EventSource::kInput;
+            event.value_u32 = static_cast<uint32_t>(action);
+            handle_event(event);
+            return;
+        }
+        if (std::strcmp(temperature_command_, "TEMP READ") == 0) {
+            sample_environment();
+            report_temperature();
+            return;
+        }
+        if (std::strncmp(temperature_command_, "TEMP CAL ", 9) != 0) return;
+        char* end = nullptr;
+        errno = 0;
+        const long reference = std::strtol(temperature_command_ + 9, &end, 10);
+        if (errno != 0 || end == temperature_command_ + 9 || *end != '\0' ||
+            reference < -4000 || reference > 12500) {
+            ESP_LOGW(kTag, "temperature calibration rejected: use TEMP CAL <centi-C>");
+            return;
+        }
+        time_t now = 0;
+        time(&now);
+        const esp_err_t result = dormhub::environment::calibrate_temperature(
+            static_cast<int32_t>(reference), now);
+        if (result != ESP_OK) {
+            ESP_LOGW(kTag, "temperature calibration failed: %s", esp_err_to_name(result));
+            return;
+        }
+        sample_environment();
+        dirty_ = true;
+        ESP_LOGI(kTag, "temperature calibration saved reference_centi=%ld", reference);
+        report_temperature();
+    }
+
+    void poll_temperature_console() {
+        if (temperature_console_fd_ < 0) return;
+        char input[64]{};
+        const ssize_t count = read(temperature_console_fd_, input, sizeof(input));
+        for (ssize_t i = 0; i < count; ++i) {
+            const char value = input[i];
+            if (value == '\r' || value == '\n') {
+                if (!temperature_command_overflow_ && temperature_command_length_ > 0) {
+                    temperature_command_[temperature_command_length_] = '\0';
+                    handle_usb_command();
+                }
+                temperature_command_length_ = 0;
+                temperature_command_overflow_ = false;
+            } else if (value == '\b' || value == 127) {
+                if (temperature_command_length_ > 0) --temperature_command_length_;
+            } else if (value >= 32 && value < 127 && !temperature_command_overflow_) {
+                if (temperature_command_length_ < sizeof(temperature_command_) - 1) {
+                    temperature_command_[temperature_command_length_++] = value;
+                } else {
+                    temperature_command_overflow_ = true;
+                }
+            }
+        }
+    }
+
     void initialize_clock() {
         std::tm rtc{};
         std::tm build{};
@@ -463,12 +730,17 @@ private:
             time(&now);
             switch (event.value_u32) {
                 case 1: {
-                    const auto next = (static_cast<unsigned>(state_.page) + 1U) %
-                                      static_cast<unsigned>(dormhub::ui::Page::kCount);
+                    auto next = (static_cast<unsigned>(state_.page) + 1U) %
+                                static_cast<unsigned>(dormhub::ui::Page::kCount);
+                    if (next == static_cast<unsigned>(dormhub::ui::Page::kMusic)) ++next;
                     state_.page = static_cast<dormhub::ui::Page>(next);
                     break;
                 }
-                case 2: state_.page = dormhub::ui::Page::kHome; break;
+                case 2:
+                    state_.page = dormhub::ui::Page::kMusic;
+                    player_navigation_.library = false;
+                    player_navigation_.control = 0;
+                    break;
                 case 3: (void)dormhub::focus::toggle(); break;
                 case 4: (void)dormhub::focus::toggle(); break;
                 case 5: (void)dormhub::focus::abandon(); break;
@@ -528,6 +800,12 @@ private:
             return;
         }
         if (action == dormhub::board::InputAction::kVoiceStart) {
+            if (state_.page == dormhub::ui::Page::kMusic) {
+                state_.page = dormhub::ui::Page::kHome;
+                player_navigation_.library = false;
+                dirty_ = true;
+                return;
+            }
             (void)dormhub::voice::start_push_to_talk();
             dirty_ = true;
             return;
@@ -545,8 +823,32 @@ private:
             dirty_ = true;
             return;
         }
+        if (state_.page == dormhub::ui::Page::kMusic) {
+            if (action == dormhub::board::InputAction::kPrimary ||
+                action == dormhub::board::InputAction::kRotaryPress) {
+                execute_player_control();
+                player_error_at_us_ = esp_timer_get_time();
+            }
+            else if (action == dormhub::board::InputAction::kNext ||
+                     action == dormhub::board::InputAction::kRotateRight ||
+                     action == dormhub::board::InputAction::kRotateLeft) {
+                player_navigation_.move(action != dormhub::board::InputAction::kRotateLeft,
+                    dormhub::player::status().track_count,
+                    static_cast<uint8_t>(dormhub::ui::PlayerControl::kCount));
+            } else if (action == dormhub::board::InputAction::kMenu ||
+                       action == dormhub::board::InputAction::kRotaryLongPress) {
+                state_.page = dormhub::ui::Page::kHome;
+                player_navigation_.library = false;
+            }
+            dirty_ = true;
+            return;
+        }
         if (action == dormhub::board::InputAction::kPrimary) {
-            if (state_.page == dormhub::ui::Page::kTasks) {
+            if (state_.page == dormhub::ui::Page::kHome) {
+                state_.page = dormhub::ui::Page::kMusic;
+                player_navigation_.library = false;
+                player_navigation_.control = 0;
+            } else if (state_.page == dormhub::ui::Page::kTasks) {
                 uint8_t task_id = 0;
                 if (model.lock() == ESP_OK) {
                     const int index = model.next_task_index();
@@ -605,13 +907,18 @@ private:
                 }
             }
         } else if (action == dormhub::board::InputAction::kNext) {
-            const auto next = (static_cast<unsigned>(state_.page) + 1U) %
-                              static_cast<unsigned>(dormhub::ui::Page::kCount);
+            auto next = (static_cast<unsigned>(state_.page) + 1U) %
+                        static_cast<unsigned>(dormhub::ui::Page::kCount);
+            // Music uses single-click to select a control. Enter it explicitly
+            // from Overview with double-click so page cycling can always exit.
+            if (next == static_cast<unsigned>(dormhub::ui::Page::kMusic)) ++next;
             state_.page = static_cast<dormhub::ui::Page>(next);
             if (state_.page == dormhub::ui::Page::kTimetable) schedule_overview_ = true;
         } else if (action == dormhub::board::InputAction::kMenu) {
             if (state_.page == dormhub::ui::Page::kFocus) (void)dormhub::focus::abandon();
-            state_.page = dormhub::ui::Page::kHome;
+            state_.page = dormhub::ui::Page::kMusic;
+            player_navigation_.library = false;
+            player_navigation_.control = 0;
         }
         dirty_ = true;
     }
@@ -799,11 +1106,6 @@ private:
         state_.do_not_disturb = persistent.settings.do_not_disturb != 0;
         state_.softap_enabled = persistent.settings.softap_enabled != 0;
         state_.microphone_active = dormhub::voice::listening();
-        const dormhub::audio::PlaybackStatus playback = dormhub::audio::playback_status();
-        state_.playback_state = static_cast<uint8_t>(playback.state);
-        state_.playback_elapsed_seconds = playback.elapsed_seconds;
-        state_.playback_total_seconds = playback.total_seconds;
-        std::snprintf(state_.playback_name, sizeof(state_.playback_name), "%s", playback.name);
         dormhub::daily::Content daily{};
         dormhub::daily::current(daily);
         std::snprintf(state_.daily_quote, sizeof(state_.daily_quote), "%s", daily.quote);
@@ -838,6 +1140,7 @@ private:
             }
         }
         model.unlock();
+        refresh_player_view();
         if (state_.reader_file[0] != '\0' && state_.reader_excerpt[0] == '\0') {
             uint32_t next_offset = 0;
             bool eof = false;
@@ -849,7 +1152,14 @@ private:
     }
 
     dormhub::ui::DashboardState state_{};
+    dormhub::PlayerNavigation player_navigation_{};
+    esp_err_t player_user_error_{ESP_OK};
+    int64_t player_error_at_us_{};
     bool dirty_{true};
+    int temperature_console_fd_{-1};
+    char temperature_command_[48]{};
+    size_t temperature_command_length_{0};
+    bool temperature_command_overflow_{false};
     int last_ui_minute_{-1};
     uint16_t selected_course_{0};
     uint16_t schedule_detail_steps_{0};

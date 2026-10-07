@@ -2,6 +2,9 @@
 
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
+#include <cctype>
+#include <algorithm>
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -34,6 +37,29 @@ lv_obj_t* s_alert_help;
 lv_obj_t* s_timetable_page;
 lv_obj_t* s_timetable_table;
 lv_obj_t* s_timetable_title;
+lv_obj_t* s_music_page;
+lv_obj_t* s_music_heading;
+lv_obj_t* s_music_status;
+lv_obj_t* s_music_player;
+lv_obj_t* s_music_name;
+lv_obj_t* s_music_metadata;
+lv_obj_t* s_music_elapsed;
+lv_obj_t* s_music_total;
+lv_obj_t* s_music_progress;
+lv_obj_t* s_music_volume;
+lv_obj_t* s_music_mode;
+lv_obj_t* s_music_notice;
+struct PlayerButton { lv_obj_t* box; lv_obj_t* label; };
+PlayerButton s_music_controls[static_cast<unsigned>(PlayerControl::kCount)];
+lv_obj_t* s_music_library;
+lv_obj_t* s_library_title;
+lv_obj_t* s_library_summary;
+lv_obj_t* s_library_notice;
+lv_obj_t* s_library_empty;
+PlayerButton s_library_rows[4];
+lv_obj_t* s_library_positions[4];
+PlayerButton s_library_refresh;
+PlayerButton s_library_back;
 bool s_current_cell_valid;
 uint8_t s_current_cell_row;
 uint8_t s_current_cell_day;
@@ -116,6 +142,229 @@ void make_line(lv_obj_t* parent, int x, int y, int width, int height) {
     lv_obj_set_pos(line, x, y);
     lv_obj_set_size(line, width, height);
     lv_obj_set_style_bg_color(line, kBlack, 0);
+}
+
+lv_obj_t* make_panel(lv_obj_t* parent, int x, int y, int width, int height) {
+    lv_obj_t* panel = lv_obj_create(parent);
+    style_base(panel);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(panel, x, y);
+    lv_obj_set_size(panel, width, height);
+    lv_obj_set_style_pad_all(panel, 0, 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
+    return panel;
+}
+
+lv_obj_t* make_fixed_label(lv_obj_t* parent, int x, int y, int width, int height,
+                           const lv_font_t* font) {
+    lv_obj_t* label = make_label(parent, x, y, font);
+    lv_obj_set_size(label, width, height);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    return label;
+}
+
+PlayerButton make_player_button(lv_obj_t* parent, int x, int y,
+                                int width, int height, const char* text) {
+    PlayerButton button{};
+    button.box = make_panel(parent, x, y, width, height);
+    lv_obj_set_style_border_width(button.box, 1, 0);
+    lv_obj_set_style_border_color(button.box, kBlack, 0);
+    button.label = make_fixed_label(button.box, 8, (height - 20) / 2,
+                                    width - 16, 20, &dormhub_zh_16);
+    lv_label_set_text(button.label, text);
+    return button;
+}
+
+void select_player_button(const PlayerButton& button, bool selected) {
+    lv_obj_set_style_bg_color(button.box, selected ? kBlack : kWhite, 0);
+    lv_obj_set_style_bg_color(button.label, selected ? kBlack : kWhite, 0);
+    lv_obj_set_style_text_color(button.label, selected ? kWhite : kBlack, 0);
+}
+
+void create_music_page(lv_obj_t* screen) {
+    s_music_page = make_panel(screen, 0, 0, 400, 300);
+    s_music_heading = make_fixed_label(s_music_page, 14, 9, 220, 20, &dormhub_zh_16);
+    s_music_status = make_fixed_label(s_music_page, 248, 10, 138, 20, &dormhub_zh_16);
+    lv_obj_set_style_text_align(s_music_status, LV_TEXT_ALIGN_RIGHT, 0);
+    make_line(s_music_page, 14, 34, 372, 1);
+
+    s_music_player = make_panel(s_music_page, 0, 35, 400, 235);
+    s_music_name = make_fixed_label(s_music_player, 14, 7, 372, 32, &dormhub_zh_24);
+    lv_label_set_long_mode(s_music_name, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    s_music_metadata = make_fixed_label(s_music_player, 14, 42, 372, 20, &dormhub_zh_16);
+    s_music_elapsed = make_fixed_label(s_music_player, 14, 64, 166, 30, &dormhub_zh_24);
+    s_music_total = make_fixed_label(s_music_player, 186, 70, 200, 20, &dormhub_zh_16);
+    lv_obj_set_style_text_align(s_music_total, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_t* progress_frame = make_panel(s_music_player, 14, 98, 372, 8);
+    lv_obj_set_style_border_width(progress_frame, 1, 0);
+    lv_obj_set_style_border_color(progress_frame, kBlack, 0);
+    s_music_progress = make_panel(progress_frame, 0, 0, 0, 6);
+    lv_obj_set_style_bg_color(s_music_progress, kBlack, 0);
+    s_music_volume = make_fixed_label(s_music_player, 14, 114, 198, 20, &dormhub_zh_16);
+    s_music_mode = make_fixed_label(s_music_player, 212, 114, 174, 20, &dormhub_zh_16);
+    lv_obj_set_style_text_align(s_music_mode, LV_TEXT_ALIGN_RIGHT, 0);
+    s_music_notice = make_fixed_label(s_music_player, 14, 138, 372, 14, &dormhub_zh_10);
+    lv_label_set_long_mode(s_music_notice, LV_LABEL_LONG_SCROLL_CIRCULAR);
+
+    constexpr const char* controls[]{
+        "播放", "上一首", "下一首", "-10秒", "+10秒", "音量-", "音量+", "静音",
+        "模式", "曲库", "停止", "概览",
+    };
+    static_assert(sizeof(controls) / sizeof(controls[0]) ==
+                  static_cast<unsigned>(PlayerControl::kCount));
+    for (unsigned i = 0; i < static_cast<unsigned>(PlayerControl::kCount); ++i) {
+        s_music_controls[i] = make_player_button(s_music_player,
+            14 + static_cast<int>(i % 4) * 93, 157 + static_cast<int>(i / 4) * 26,
+            93, 26, controls[i]);
+    }
+
+    s_music_library = make_panel(s_music_page, 0, 35, 400, 235);
+    s_library_title = make_fixed_label(s_music_library, 14, 7, 372, 32, &dormhub_zh_24);
+    s_library_summary = make_fixed_label(s_music_library, 14, 39, 372, 20, &dormhub_zh_16);
+    s_library_notice = make_fixed_label(s_music_library, 14, 61, 372, 13, &dormhub_zh_10);
+    lv_label_set_long_mode(s_library_notice, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    s_library_empty = make_fixed_label(s_music_library, 14, 82, 372, 96, &dormhub_zh_16);
+    lv_label_set_long_mode(s_library_empty, LV_LABEL_LONG_WRAP);
+    for (unsigned i = 0; i < 4; ++i) {
+        s_library_rows[i] = make_player_button(s_music_library,
+            14, 74 + static_cast<int>(i) * 32, 372, 32, "");
+        lv_obj_set_pos(s_library_rows[i].label, 42, 6);
+        lv_obj_set_size(s_library_rows[i].label, 320, 20);
+        s_library_positions[i] = make_fixed_label(s_library_rows[i].box,
+            6, 9, 32, 14, &dormhub_zh_10);
+    }
+    s_library_refresh = make_player_button(s_music_library, 14, 208, 182, 27, "刷新曲库");
+    s_library_back = make_player_button(s_music_library, 204, 208, 182, 27, "返回播放");
+    make_line(s_music_page, 14, 276, 372, 1);
+    auto* help = make_fixed_label(s_music_page, 14, 284, 372, 14, &dormhub_zh_10);
+    lv_label_set_text(help, "单击选择  双击执行  长按概览");
+    lv_obj_add_flag(s_music_page, LV_OBJ_FLAG_HIDDEN);
+}
+
+const char* playback_format(const char* name) {
+    const char* extension = std::strrchr(name, '.');
+    if (!extension || std::strlen(extension) != 4) return "音频";
+    const char a = static_cast<char>(std::tolower(static_cast<unsigned char>(extension[1])));
+    const char b = static_cast<char>(std::tolower(static_cast<unsigned char>(extension[2])));
+    const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(extension[3])));
+    if (a == 'm' && b == 'p' && c == '3') return "MP3";
+    if (a == 'w' && b == 'a' && c == 'v') return "WAV";
+    return "音频";
+}
+
+void format_player_time(char* text, size_t size, uint32_t seconds) {
+    if (seconds >= 3600) {
+        std::snprintf(text, size, "%lu:%02lu:%02lu",
+                      static_cast<unsigned long>(seconds / 3600),
+                      static_cast<unsigned long>((seconds / 60) % 60),
+                      static_cast<unsigned long>(seconds % 60));
+    } else {
+        std::snprintf(text, size, "%02lu:%02lu",
+                      static_cast<unsigned long>(seconds / 60),
+                      static_cast<unsigned long>(seconds % 60));
+    }
+}
+
+void set_player_text(lv_obj_t* label, const char* text) {
+    // LVGL rebuilds text storage and refreshes animations on every assignment.
+    // Keep stable labels intact while the elapsed-time readout updates at 1 Hz.
+    if (std::strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+
+void update_music(const DashboardState& state) {
+    char text[192]{};
+    set_player_text(s_music_heading, state.player_library_view ? "音乐播放器 / 曲库" : "音乐播放器");
+    char battery[16]{};
+    if (state.battery_valid) std::snprintf(battery, sizeof(battery), "%u%%", state.battery_percent);
+    else std::snprintf(battery, sizeof(battery), "--");
+    if (state.time_valid) std::snprintf(text, sizeof(text), "%02d:%02d  电%s",
+        state.local_time.tm_hour, state.local_time.tm_min, battery);
+    else std::snprintf(text, sizeof(text), "--:--  电%s", battery);
+    set_player_text(s_music_status, text);
+    if (state.player_library_view) {
+        lv_obj_add_flag(s_music_player, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_music_library, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(s_music_player, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_music_library, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    const bool has_name = state.playback_name[0] != '\0';
+    const char* empty_title = state.playback_sd_online ? "曲库为空" : "未检测到SD卡";
+    set_player_text(s_music_name, has_name ? state.playback_name :
+        state.playback_track_count > 0 ? "选择音乐开始播放" : empty_title);
+    const char* playback_status = state.playback_loading ? "正在载入" :
+        state.playback_state == 1 ? "正在播放" : state.playback_state == 2 ? "已暂停" : "已停止";
+    if (state.playback_track_count > 0 && state.playback_track_index < state.playback_track_count) {
+        std::snprintf(text, sizeof(text), "%s  %s  %u / %u", playback_status,
+                      playback_format(state.playback_name), state.playback_track_index + 1,
+                      state.playback_track_count);
+    } else if (state.playback_track_count > 0) {
+        std::snprintf(text, sizeof(text), "%s  共%u首", playback_status, state.playback_track_count);
+    } else std::snprintf(text, sizeof(text), "%s  MP3 / WAV", playback_status);
+    set_player_text(s_music_metadata, text);
+    format_player_time(text, sizeof(text), state.playback_elapsed_seconds);
+    set_player_text(s_music_elapsed, text);
+    char duration[32]{};
+    format_player_time(duration, sizeof(duration), state.playback_total_seconds);
+    std::snprintf(text, sizeof(text), "时长 %s", state.playback_total_seconds > 0 ? duration : "未知");
+    set_player_text(s_music_total, text);
+    const uint32_t progress_width = state.playback_total_seconds > 0
+        ? static_cast<uint32_t>(std::min<uint64_t>(370,
+            static_cast<uint64_t>(state.playback_elapsed_seconds) * 370 / state.playback_total_seconds))
+        : 0;
+    lv_obj_set_width(s_music_progress, static_cast<int32_t>(progress_width));
+    std::snprintf(text, sizeof(text), "音量%u%%  %s", std::min<unsigned>(state.volume_percent, 100),
+                  state.muted ? "静音" : "有声");
+    set_player_text(s_music_volume, text);
+    constexpr const char* modes[]{"顺序播放", "单曲循环", "列表循环", "随机播放"};
+    set_player_text(s_music_mode, modes[state.playback_mode < 4 ? state.playback_mode : 0]);
+    const char* notice = state.playback_error[0] != '\0' ? state.playback_error :
+        !state.playback_available ? "音频暂不可用，请检查设备" :
+        !state.playback_sd_online ? "插入SD卡后，在曲库中刷新" :
+        state.playback_track_count == 0 ? "将 MP3 / WAV 放入 /assets/audio，再刷新曲库" :
+        state.playback_loading ? "正在读取音频，请稍候" : "双击执行当前黑底选项";
+    set_player_text(s_music_notice, notice);
+    const auto play_pause = static_cast<unsigned>(PlayerControl::kPlayPause);
+    set_player_text(s_music_controls[play_pause].label,
+        state.playback_state == 1 ? "暂停" : state.playback_state == 2 ? "继续" : "播放");
+    set_player_text(s_music_controls[static_cast<unsigned>(PlayerControl::kMute)].label,
+        state.muted ? "取消静音" : "静音");
+    for (unsigned i = 0; i < static_cast<unsigned>(PlayerControl::kCount); ++i) {
+        select_player_button(s_music_controls[i], i == state.player_control);
+    }
+
+    set_player_text(s_library_title, state.playback_track_count > 0 ? "本地曲库" : empty_title);
+    std::snprintf(text, sizeof(text), "%s  共%u首  MP3 / WAV",
+                  state.playback_sd_online ? "SD在线" : "SD离线", state.playback_track_count);
+    set_player_text(s_library_summary, text);
+    set_player_text(s_library_notice, state.playback_error[0] != '\0'
+        ? state.playback_error : state.playback_track_count > 0 ? "选择曲目后双击播放"
+        : state.playback_sd_online ? "双击刷新可重新扫描SD卡" : "插入SD卡后双击刷新");
+    set_player_text(s_library_empty, state.playback_sd_online
+        ? "将 MP3 / WAV 存入SD卡 /assets/audio\n然后选择下方的刷新曲库"
+        : "请插入SD卡\n然后选择下方的刷新曲库");
+    if (state.playback_track_count == 0) lv_obj_remove_flag(s_library_empty, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_library_empty, LV_OBJ_FLAG_HIDDEN);
+    for (unsigned row = 0; row < 4; ++row) {
+        const uint32_t index = static_cast<uint32_t>(state.player_library_top) + row;
+        const bool present = index < state.playback_track_count;
+        if (present) lv_obj_remove_flag(s_library_rows[row].box, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_library_rows[row].box, LV_OBJ_FLAG_HIDDEN);
+        set_player_text(s_library_rows[row].label, state.player_library_names[row]);
+        const bool selected = present && index == state.player_library_cursor;
+        select_player_button(s_library_rows[row], selected);
+        const auto long_mode = selected ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_CLIP;
+        if (lv_label_get_long_mode(s_library_rows[row].label) != long_mode)
+            lv_label_set_long_mode(s_library_rows[row].label, long_mode);
+        std::snprintf(text, sizeof(text), "%03lu", static_cast<unsigned long>(index + 1));
+        set_player_text(s_library_positions[row], text);
+        lv_obj_set_style_bg_color(s_library_positions[row], selected ? kBlack : kWhite, 0);
+        lv_obj_set_style_text_color(s_library_positions[row], selected ? kWhite : kBlack, 0);
+    }
+    select_player_button(s_library_refresh, state.player_library_cursor == state.playback_track_count);
+    select_player_button(s_library_back,
+        static_cast<uint32_t>(state.player_library_cursor) == static_cast<uint32_t>(state.playback_track_count) + 1);
 }
 
 void create_timetable_page(lv_obj_t* screen) {
@@ -216,6 +465,18 @@ void show_timetable(bool visible) {
     else lv_obj_add_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
 }
 
+void show_music(bool visible) {
+    if (!visible) {
+        lv_obj_add_flag(s_music_page, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(s_music_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t* standard_objects[]{s_clock, s_status, s_page, s_title,
+                                 s_primary, s_secondary, s_detail, s_footer};
+    for (lv_obj_t* object : standard_objects) lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_timetable_page, LV_OBJ_FLAG_HIDDEN);
+}
+
 void create_page() {
     lv_obj_t* screen = lv_screen_active();
     style_base(screen);
@@ -245,6 +506,7 @@ void create_page() {
     lv_label_set_text(s_footer, "单击切页  双击操作  长按语音");
 
     create_timetable_page(screen);
+    create_music_page(screen);
 
     s_alarm_overlay = lv_obj_create(screen);
     style_base(s_alarm_overlay);
@@ -266,7 +528,7 @@ void create_page() {
 }
 
 const char* page_name(Page page) {
-    constexpr const char* names[]{"首页", "课表", "任务", "专注", "环境", "工具", "每日", "阅读", "设置"};
+    constexpr const char* names[]{"首页", "音乐", "课表", "任务", "专注", "环境", "工具", "每日", "阅读", "设置"};
     const unsigned index = static_cast<unsigned>(page);
     return index < static_cast<unsigned>(Page::kCount) ? names[index] : "首页";
 }
@@ -293,7 +555,7 @@ esp_err_t initialize() {
                         "Timed out waiting for LVGL lock");
     create_page();
     UiPort_Unlock();
-    ESP_LOGI(kTag, "DormHub nine-page Chinese interface created");
+    ESP_LOGI(kTag, "DormHub ten-page Chinese interface created");
     return ESP_OK;
 }
 
@@ -305,6 +567,9 @@ esp_err_t update(const DashboardState& state) {
     const bool timetable_visible =
         state.page == Page::kTimetable && state.schedule_overview_mode;
     show_timetable(timetable_visible);
+    const bool music_visible = state.page == Page::kMusic;
+    show_music(music_visible);
+    if (music_visible) update_music(state);
     if (timetable_visible) {
         s_current_cell_valid = state.schedule_current_valid;
         s_current_cell_row = state.schedule_current_row;
@@ -330,7 +595,7 @@ esp_err_t update(const DashboardState& state) {
             }
         }
     }
-    char text[160]{};
+    char text[sizeof(state.playback_name) + 64]{};
     if (state.time_valid) {
         std::snprintf(text, sizeof(text), "%02d:%02d %d月%d日 %s",
                       state.local_time.tm_hour, state.local_time.tm_min,
@@ -354,12 +619,24 @@ esp_err_t update(const DashboardState& state) {
     std::snprintf(text, sizeof(text), "%s  /  第 %d 周", page_name(state.page),
                   state.semester_week);
     lv_label_set_text(s_page, text);
-    lv_obj_set_y(s_primary, 125);
-    lv_obj_set_height(s_primary, LV_SIZE_CONTENT);
-    lv_label_set_long_mode(s_primary, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(s_footer, state.page == Page::kHome
+        ? "单击切页  双击音乐  长按语音"
+        : "单击切页  双击操作  长按语音");
+    const bool settings_playback = state.page == Page::kSettings &&
+        state.playback_state != 0 && state.playback_name[0] != '\0';
+    if (lv_obj_get_style_y(s_primary, LV_PART_MAIN) != 125) lv_obj_set_y(s_primary, 125);
+    const int32_t primary_height = settings_playback ? 28 : LV_SIZE_CONTENT;
+    if (lv_obj_get_style_height(s_primary, LV_PART_MAIN) != primary_height)
+        lv_obj_set_height(s_primary, primary_height);
+    const auto primary_mode = settings_playback ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_WRAP;
+    if (lv_label_get_long_mode(s_primary) != primary_mode)
+        lv_label_set_long_mode(s_primary, primary_mode);
     lv_obj_set_y(s_detail, 197);
 
     switch (state.page) {
+        case Page::kMusic:
+            // The dedicated player includes the main readout and its library.
+            break;
         case Page::kHome:
             if (state.alarm_ringing) {
                 lv_label_set_text(s_title, "闹钟正在提醒");
@@ -558,9 +835,8 @@ esp_err_t update(const DashboardState& state) {
             break;
         case Page::kSettings:
             lv_label_set_text(s_title, "设备设置");
-            // Playback takes the primary line while it is active, so the screen
-            // shows what is playing without needing a dedicated page.
-            if (state.playback_state != 0 && state.playback_name[0] != '\0') {
+            // Keep a compact now-playing readout above the device settings.
+            if (settings_playback) {
                 std::snprintf(text, sizeof(text), "%s %s  %u/%u 秒",
                               state.playback_state == 2 ? "已暂停" : "正在播放",
                               state.playback_name,
@@ -572,7 +848,7 @@ esp_err_t update(const DashboardState& state) {
                 std::snprintf(text, sizeof(text), "音量 %u%%  %s", state.volume_percent,
                               state.muted ? "静音" : "有声");
             }
-            lv_label_set_text(s_primary, text);
+            set_player_text(s_primary, text);
             if (state.softap_enabled) {
                 std::snprintf(text, sizeof(text), "音量%u%% %s · 免打扰%s", state.volume_percent,
                               state.muted ? "静音" : "有声", state.do_not_disturb ? "开启" : "关闭");

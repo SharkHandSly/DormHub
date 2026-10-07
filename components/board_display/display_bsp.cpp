@@ -9,6 +9,7 @@
 #include <esp_log.h>
 #include <esp_heap_caps.h>
 #include "display_bsp.h"
+#include "rgb565_to_rlcd.h"
 
 DisplayPort::DisplayPort(int mosi, int scl, int dc, int cs, int rst, int width, int height, spi_host_device_t spihost) :
 spi_host_(spihost),
@@ -64,7 +65,11 @@ height_(height)
     Set_ResetIOLevel(1);
 
     DisplayLen                = transfer_bytes; //(1 byte per 8 pixels)
-    DispBuffer                = (uint8_t *) heap_caps_malloc(DisplayLen, MALLOC_CAP_SPIRAM);
+    // Keep the 15 KiB panel frame DMA-capable for its full lifetime. A PSRAM
+    // source makes SPI allocate a temporary internal copy on every refresh,
+    // which can fail while SD/audio is using the same internal heap.
+    DispBuffer                = (uint8_t *) heap_caps_malloc(
+        DisplayLen, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     assert(DispBuffer);
 
 #if (AlgorithmOptimization == 3)
@@ -209,6 +214,17 @@ void DisplayPort::RLCD_Init() {
 
 void DisplayPort::RLCD_ColorClear(uint8_t color) {
     memset(DispBuffer, color, DisplayLen);
+}
+
+bool DisplayPort::RLCD_WriteRgb565(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                                  const uint16_t *source, size_t source_stride,
+                                  size_t source_capacity) {
+    // Use the same layout selection as the legacy LUT, without reading it.
+    const auto layout = width_ == 400 ? dormhub::display::Layout::kLandscape
+                                     : dormhub::display::Layout::kPortrait;
+    return dormhub::display::ConvertRgb565(
+        DispBuffer, DisplayLen, width_, height_, layout, {x1, y1, x2, y2},
+        source, source_stride, source_capacity);
 }
 
 void DisplayPort::RLCD_Display() {

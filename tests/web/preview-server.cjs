@@ -1,5 +1,5 @@
 // Local UI preview with explicitly labelled test fixtures; no device writes.
-// node tests/web/preview-server.cjs [port]
+// node tests/web/preview-server.cjs [port] [audio-count]
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,8 +32,51 @@ function send(response, status, body, type = 'application/json; charset=utf-8') 
   response.writeHead(status, {'Content-Type': type, 'Cache-Control': 'no-store'});
   response.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
-let audioStatus = {state: 'idle', file: '', elapsed: 0, total: 0, volume: 60, supported: true};
 const audioTracks = {'测试音频：晨间曲.mp3': 214, '测试音频：提示音.wav': 6};
+const audioCapacity = Number(fs.readFileSync(path.join(__dirname, '../../components/dormhub_player/include/dormhub/player.hpp'), 'utf8')
+  .match(/kLibraryCapacity\s*=\s*(\d+)/)[1]);
+const audioCount = Math.max(2, Math.min(audioCapacity, Number(process.argv[3]) || 2));
+for (let index = 2; index < audioCount; ++index) audioTracks[`测试音频：第${String(index + 1).padStart(3, '0')}首_"${'课间音乐'.repeat(8)}".mp3`] = 214;
+const audioNames = Object.keys(audioTracks);
+const audioEntries = audioNames.map((name, index) => ({name, index, size: name.endsWith('.wav') ? 262144 : 3145728,
+  format: name.endsWith('.wav') ? 'WAV' : 'MP3'}));
+let audioStatus = {state: 'idle', file: '', elapsed: 0, total: 0, volume: 60, supported: true,
+  mode: 0, loading: false, muted: false, effective_volume: 60, error: '', error_code: 0, track_count: audioNames.length,
+  track_index: -1, current_index: -1, sd_online: true};
+let audioTick = Date.now(), audioGeneration = 0;
+function startAudio(index) {
+  const generation = ++audioGeneration;
+  const file = audioNames[index];
+  audioStatus = {...audioStatus, state: 'idle', file, elapsed: 0, total: audioTracks[file],
+    loading: true, error: '', error_code: 0, track_index: index, current_index: index};
+  setTimeout(() => {
+    if (generation !== audioGeneration) return;
+    audioStatus.loading = false; audioStatus.state = 'playing'; audioTick = Date.now();
+  }, 180);
+}
+function relativeAudio(step, random = false) {
+  const current = audioStatus.track_index;
+  let index = (Math.max(0, current) + step + audioNames.length) % audioNames.length;
+  if (current < 0) index = step < 0 ? audioNames.length - 1 : 0;
+  if (random && audioNames.length > 1) {
+    index = Math.floor(Math.random() * (audioNames.length - 1));
+    if (index >= current) index++;
+  }
+  startAudio(index);
+}
+function updateAudioProgress() {
+  const now = Date.now();
+  if (audioStatus.state === 'playing' && !audioStatus.loading) {
+    audioStatus.elapsed = Math.min(audioStatus.total, audioStatus.elapsed + (now - audioTick) / 1000);
+    if (audioStatus.elapsed >= audioStatus.total) {
+      if (audioStatus.mode === 1) startAudio(audioStatus.track_index);
+      else if (audioStatus.mode === 2 || audioStatus.mode === 3) relativeAudio(1, audioStatus.mode === 3);
+      else if (audioStatus.track_index + 1 < audioNames.length) relativeAudio(1);
+      else audioStatus = {...audioStatus, state: 'idle', file: '', elapsed: 0, total: 0};
+    }
+  }
+  audioTick = now;
+}
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   if (url.pathname === '/') return send(response, 200, previewHtml(), 'text/html; charset=utf-8');
@@ -45,12 +88,10 @@ const server = http.createServer(async (request, response) => {
     return send(response, 200, {date, week: 6, courses: data.courses.map(item => occurrence(item, date)),
       current: null, tomorrow: data.courses.map(item => occurrence(item, key(epoch(date) + 86400)))});
   }
-  if (url.pathname === '/api/audio') return send(response, 200, [
-    {name: '测试音频：晨间曲.mp3', size: 3145728, format: 'MP3'},
-    {name: '测试音频：提示音.wav', size: 262144, format: 'WAV'}]);
+  if (url.pathname === '/api/audio') return send(response, 200, audioEntries);
   // Mirrors the firmware status shape so the page's player can be exercised
   // without a device; playback state is simulated from the action calls below.
-  if (url.pathname === '/api/audio/status') return send(response, 200, audioStatus);
+  if (url.pathname === '/api/audio/status') { updateAudioProgress(); return send(response, 200, audioStatus); }
   if (url.pathname === '/api/daily') return send(response, 200, {quote: '测试预览内容', quote_source: '测试数据',
     poem_title: '测试预览', poem: '此处用于检查每日内容排版。', poem_author: '测试数据', english: 'Preview content.', english_author: 'Test fixture', translation: '预览内容。'});
   if (url.pathname === '/api/manage' && request.method === 'POST') {
@@ -78,16 +119,39 @@ const server = http.createServer(async (request, response) => {
   }
   if (url.pathname === '/api/action' && request.method === 'POST') {
     let body = ''; for await (const part of request) body += part;
-    const action = JSON.parse(body).action;
-    const file = JSON.parse(body).file;
-    if (action === 'audio_play' && audioTracks[file]) {
-      audioStatus = {state: 'playing', file, elapsed: 0, total: audioTracks[file], volume: 60, supported: true};
+    let command;
+    try { command = JSON.parse(body); }
+    catch { return send(response, 400, '无效 JSON', 'text/plain; charset=utf-8'); }
+    const {action, file} = command;
+    updateAudioProgress();
+    if (action === 'audio_play') {
+      if (!audioTracks[file]) return send(response, 404, '音频文件不存在', 'text/plain; charset=utf-8');
+      startAudio(audioNames.indexOf(file));
+    }
+    if (action === 'audio_next') relativeAudio(1, audioStatus.mode === 3);
+    if (action === 'audio_previous') relativeAudio(-1);
+    if (action === 'audio_mode') {
+      if (!Number.isInteger(command.mode) || command.mode < 0 || command.mode > 3) return send(response, 400, '无效播放模式', 'text/plain; charset=utf-8');
+      audioStatus.mode = command.mode;
+    }
+    if (action === 'audio_volume') {
+      if (!Number.isInteger(command.volume) || command.volume < 0 || command.volume > 100) return send(response, 400, '无效音量', 'text/plain; charset=utf-8');
+      audioStatus.volume = data.settings.volume = command.volume;
+      audioStatus.effective_volume = audioStatus.muted ? 0 : command.volume;
+    }
+    if (action === 'audio_mute') {
+      if (typeof command.muted !== 'boolean') return send(response, 400, '无效静音设置', 'text/plain; charset=utf-8');
+      audioStatus.muted = data.settings.muted = command.muted;
+      audioStatus.effective_volume = command.muted ? 0 : audioStatus.volume;
     }
     if (action === 'audio_pause' && audioStatus.state === 'playing') audioStatus.state = 'paused';
     if (action === 'audio_resume' && audioStatus.state === 'paused') audioStatus.state = 'playing';
-    if (action === 'audio_stop') audioStatus = {...audioStatus, state: 'idle', file: '', elapsed: 0, total: 0};
+    if (action === 'audio_stop') {
+      ++audioGeneration;
+      audioStatus = {...audioStatus, state: 'idle', file: '', elapsed: 0, total: 0, loading: false};
+    }
     if (action === 'audio_seek' && audioStatus.state !== 'idle') {
-      audioStatus.elapsed = Math.min(audioStatus.total, Number(JSON.parse(body).seconds) || 0);
+      audioStatus.elapsed = Math.max(0, Math.min(audioStatus.total, Number(command.seconds) || 0));
     }
     if (action === 'focus_stop') {
       data.focus.status=0;

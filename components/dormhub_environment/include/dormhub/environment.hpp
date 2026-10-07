@@ -34,6 +34,12 @@ struct TrendPoint {
 esp_err_t initialize();
 esp_err_t register_sensor(const SensorDriver& driver);
 esp_err_t sample(time_t now);
+// Single-point calibration uses a fresh, valid sensor reading and persists the
+// absolute offset for this device before changing the displayed temperature.
+esp_err_t calibrate_temperature(int32_t reference_centi_c, time_t now);
+// Last successful raw SHTC3 measurement and the persisted correction, in 0.01 C.
+int32_t raw_temperature_centi_c();
+int32_t temperature_offset_centi_c();
 const Reading& current();
 const char* comfort_text(Comfort comfort);
 size_t trend(time_t now, uint32_t window_seconds, uint32_t bucket_seconds,

@@ -35,11 +35,11 @@ jobs:
           bash -n scripts/*.sh
           shellcheck scripts/*.sh
 
-      - name: Run host-side domain regression tests
+      - name: Run host regression tests
         run: ./scripts/run-host-tests.sh
 
       - name: Run management page regression tests
-        run: node --test tests/web/manage.test.cjs
+        run: node --test tests/web/manage.test.cjs tests/web/audio-api.test.cjs
 
       - name: Run NTP clock regression tests
         run: ./scripts/run-time-tests.sh

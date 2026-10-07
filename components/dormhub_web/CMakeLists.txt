@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "web.cpp" "management.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES board_support dormhub_academic dormhub_audio dormhub_core dormhub_daily dormhub_domain dormhub_storage esp_event
+    REQUIRES board_support dormhub_academic dormhub_audio dormhub_player dormhub_core dormhub_daily dormhub_domain dormhub_storage esp_event
              esp_http_server esp_netif esp_wifi json
 )
 idf_build_get_property(web_python PYTHON)

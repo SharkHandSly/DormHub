@@ -9,18 +9,18 @@ DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面�
 3. 在 Web 管理页执行手机校时，设置学期起止日期，并按需导入课表、任务或闹钟。
 4. 可选：将 UTF-8 TXT/Markdown 放到 SD 卡的 `assets/books`，将 WAV/MP3 放到 `assets/audio`。
 
-当前代码版本为 **0.6.0**，尚未创建发布标签。改动见 [更新日志](CHANGELOG.md)；构建结果和固件下载见 [GitHub Actions](https://github.com/Chineseshuaji/DormHub/actions/workflows/firmware-ci.yml)，正式版本见 [Releases](https://github.com/Chineseshuaji/DormHub/releases)。以对应提交的构建结果为准，板级验证范围见 [状态记录](docs/STATUS.md)。
+当前代码版本为 **0.6.3**。改动见 [更新日志](CHANGELOG.md)；构建结果和固件下载见 [GitHub Actions](https://github.com/SharkHandSly/DormHub/actions/workflows/firmware-ci.yml)，正式版本见 [Releases](https://github.com/SharkHandSly/DormHub/releases)。以对应提交的构建结果为准，板级验证范围见 [状态记录](docs/STATUS.md)。
 
 ## 设备操作
 
-设备界面固定为九页：首页、课表、任务、专注、环境、工具、每日、阅读、设置。
+设备启动进入音乐播放器，共十页：音乐、日程概览（原首页）、课表、任务、专注、环境、工具、每日、阅读、设置。
 
-- 单击 KEY：切换页面；闹钟响铃时贪睡，课程或任务提醒时关闭提醒。
-- 双击 KEY：执行当前页主操作；课表页从周一至周日全表进入本周实际课程详情并循环浏览（包含自定义时间课程）；任务页从当前作业启动专注，也可启停专注、创建快速闹钟或阅读翻页。
-- 长按 KEY：返回首页；响铃时关闭闹钟。
-- 按住 KEY 约 0.8 秒：开始离线按键语音，松开后识别。设备不会持续监听，也不会保存原始录音。
+- 音乐页单击 KEY：按屏幕顺序选择控制项；双击执行。曲库同样用单击选择歌曲、刷新或返回，双击播放所选歌曲。长按约 0.8 秒返回日程概览。
+- 其他页面单击 KEY：切换日常页面；日程概览双击返回音乐播放器。闹钟响铃时单击贪睡，课程或任务提醒时单击关闭提醒。
+- 其他页面双击 KEY：执行当前页主操作；课表页从周一至周日全表进入本周实际课程详情并循环浏览（包含自定义时间课程）；任务页从当前作业启动专注，也可启停专注、创建快速闹钟或阅读翻页。
+- 其他页面按住 KEY 约 0.8 秒：开始离线按键语音，松开后识别；响铃时长按关闭闹钟。设备不会持续监听，也不会保存原始录音。
 
-首页优先显示响铃、正在专注、正在上的课和两小时内下一课，18 点后预览明日首项课程及数量。关联作业专注结束后，设备和 Web 都询问是否完成：双击确认完成，单击表示稍后继续；任务也可在管理页或用语音完成。完整 CJK 字库用于用户导入的课程、任务和文档名称，避免中文显示为方框。
+日程概览优先显示响铃、正在专注、正在上的课和两小时内下一课，18 点后预览明日首项课程及数量。关联作业专注结束后，设备和 Web 都询问是否完成：双击确认完成，单击表示稍后继续；任务也可在管理页或用语音完成。完整 CJK 字库用于用户导入的课程、任务和文档名称，避免中文显示为方框。
 
 标题和提醒标题使用 24 px，正文使用 16 px，完整课表单元格使用 10 px。字库包含常用中文标点、破折号、省略号、温度和箭头等符号；生僻中文标题保持 24 px 字号，不再回退成小字。
 
@@ -31,9 +31,12 @@ DormHub 是面向 Waveshare ESP32-S3-RLCD-4.2 的完整离线优先宿舍桌面�
 - 闹钟：一次性、工作日、周末、每天、普通、午休、考试、渐强音量、贪睡和免打扰。
 - 专注：25/5、50/10、自定义科目与时长、双击开始/暂停/继续、单击切页、放弃、完成轮次和 7 天统计。从作业启动会带入科目，结束后确认是否完成作业；稳定编号及截止日期快照防止勾错另一项或下一次重复任务。科目统计保存在设备，含放弃前已投入时间、排除暂停和休息，最多 11 个独立科目及“其他”汇总。
 - 环境：SHTC3 温湿度、露点、舒适度、5 分钟采样、24 小时与 7 天趋势；SD 卡保存 CSV。启动时先唤醒传感器、软复位到确定状态并核对器件 ID；每次采样失败会重试，瞬时失败不会让“环境”页一直停在零值。
+
 - 本地资料：读取 `/sdcard/assets/books` 中的 UTF-8 TXT/Markdown，按 UTF-8 边界分页并保存进度。
-- 本地音频：播放 `/sdcard/assets/audio` 中的 16-bit PCM WAV 或 MP3。Web 页面提供完整播放器：正在播放面板、进度条拖动跳转、暂停/继续、上一首/下一首、列表循环与随机播放，曲目播放中按秒刷新，播放状态由 `GET /api/audio/status` 提供；设备端设置页同时显示曲名与播放进度。
+- 本地音频：设备主界面提供曲名、格式、时间、进度条、曲库选择、播放/暂停/继续、上一首/下一首、快退/快进 10 秒、音量、静音和停止。曲库读取 `/sdcard/assets/audio` 中的 16-bit PCM WAV 或 MP3，按文件名排序，最多 500 首，UTF-8 文件名上限为 255 字节。顺序播放、单曲循环、列表循环和随机播放由固件自动续播，关闭网页仍继续；播放模式、音量及静音重启保留。Web 共享同一播放器，曲库每页 25 首并支持文件名搜索，支持拖动跳转及状态同步，加载和文件错误会明确提示。
 - 宿舍工具：共享物品、费用、值日等定长离线事项模型。
+
+温度支持按参考温度做设备专用单点校准。通过 USB 串口发送 `TEMP READ` 可查看原始温度、偏移和校准后温度；发送 `TEMP CAL 2060` 以 20.60°C 为参考，偏移保存在 NVS 并在重启后生效。数据单位为百分之一摄氏度，温度仍随新测量变化。校准仅影响后续温度和派生结果，湿度与历史 CSV 保持原值。
 
 ## 本地管理
 
@@ -97,13 +100,15 @@ python -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 460800 write_flash @
 ```bash
 ./scripts/run-host-tests.sh
 ./scripts/run-font-tests.sh
-node --test tests/web/manage.test.cjs
+bash scripts/run-environment-tests.sh
+bash scripts/run-player-tests.sh
+node --test tests/web/manage.test.cjs tests/web/audio-api.test.cjs
 bash -n scripts/*.sh
 shellcheck scripts/*.sh
 git diff --check
 ```
 
-主机回归测试覆盖学期边界、按日期解析课程、整日互换和假期、任务提醒去重、重复完成撤销、关联专注与科目统计、schema 3/4→5 迁移，以及 SHTC3 时序和器件校验。管理页测试覆盖 CSV/TSV 校验、日期和重复规则、编辑保存及专注联动。加载 ESP-IDF 环境后可运行 `./scripts/run-management-tests.sh`，使用真实 cJSON 验证管理接口和备份恢复；`./scripts/run-daily-tests.sh` 验证每日缓存和联网重试，两者均已接入 CI 的完整构建脚本。`./scripts/run-time-tests.sh` 验证 NTP 对时和 RTC 写入重试。完整固件编译仍需 ESP-IDF 环境。
+主机回归测试覆盖学期边界、按日期解析课程、整日互换和假期、任务提醒去重、重复完成撤销、关联专注与科目统计、schema 3/4→5 迁移，以及 SHTC3 时序和器件校验。音频回归直接运行实际 MP3 解码器与 PCM 供料代码，覆盖 SD 延迟、暂停、跳转、停止与曲尾排空；屏幕转换逐像素比较原映射，均使用 ASan/UBSan。管理页测试覆盖 CSV/TSV 校验、日期和重复规则、编辑保存、专注联动和 500 首分页搜索；音频 API 测试加载 ESP-IDF 的真实 cJSON（未设置 `IDF_PATH` 时会跳过）。加载 ESP-IDF 环境后可运行 `./scripts/run-management-tests.sh`，使用真实 cJSON 验证管理接口和备份恢复；`./scripts/run-daily-tests.sh` 验证每日缓存和联网重试，两者均已接入 CI 的完整构建脚本。`./scripts/run-time-tests.sh` 验证 NTP 对时和 RTC 写入重试。完整固件编译仍需 ESP-IDF 环境。
 
 ## 持续集成与发布
 

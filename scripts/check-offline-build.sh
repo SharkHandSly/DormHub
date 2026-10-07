@@ -11,8 +11,10 @@ if [[ "$(idf.py --version)" != "ESP-IDF v5.5.1" ]]; then
     exit 1
 fi
 
-./scripts/run-daily-tests.sh
-./scripts/run-management-tests.sh
+bash scripts/run-daily-tests.sh
+bash scripts/run-management-tests.sh
+bash scripts/run-environment-tests.sh
+bash scripts/run-player-tests.sh
 
 idf.py fullclean
 

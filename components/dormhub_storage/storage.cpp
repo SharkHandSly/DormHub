@@ -936,7 +936,7 @@ size_t list_audio_files(AudioEntry* entries, size_t capacity) {
         AudioEntry& output = entries[count];
         std::memcpy(output.name, entry->d_name, length + 1);
         output.mp3 = mp3;
-        char path[192]{};
+        char path[sizeof("/sdcard/assets/audio/") + sizeof(output.name)]{};
         std::snprintf(path, sizeof(path), "/sdcard/assets/audio/%s", output.name);
         struct stat info{};
         output.size = stat(path, &info) == 0 ? info.st_size : 0;

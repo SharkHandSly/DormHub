@@ -35,6 +35,15 @@ RLCD_TEST_STORAGE="$test_storage" "$test_binary"
     tests/runtime/audio_transport_test.cpp -o "$test_binary"
 "$test_binary"
 
+bash scripts/run-mp3-eof-tests.sh
+bash scripts/run-pcm-tests.sh
+bash scripts/run-audio-pipeline-tests.sh
+bash scripts/run-display-tests.sh
+
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
+    -Imain tests/runtime/player_navigation_test.cpp -o "$test_binary"
+"$test_binary"
+
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
     -Icomponents/board_support/include \
     tests/runtime/shtc3_test.cpp components/board_support/shtc3.cpp \

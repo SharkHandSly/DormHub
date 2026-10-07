@@ -40,15 +40,13 @@ void increase_lvgl_tick(void *arg) {
 void flush_display(lv_display_t *display, const lv_area_t *area,
                    uint8_t *color_map) {
     assert(g_display != nullptr);
-    auto *pixels = reinterpret_cast<uint16_t *>(color_map);
-    for (int y = area->y1; y <= area->y2; ++y) {
-        for (int x = area->x1; x <= area->x2; ++x) {
-            const uint8_t color = *pixels < 0x7fff ? ColorBlack : ColorWhite;
-            g_display->RLCD_SetPixel(static_cast<uint16_t>(x),
-                                     static_cast<uint16_t>(y), color);
-            ++pixels;
-        }
-    }
+    const auto *pixels = reinterpret_cast<const uint16_t *>(color_map);
+    const size_t source_width = static_cast<size_t>(lv_area_get_width(area));
+    const size_t source_height = static_cast<size_t>(lv_area_get_height(area));
+    const bool converted = g_display->RLCD_WriteRgb565(
+        area->x1, area->y1, area->x2, area->y2, pixels, source_width,
+        source_width * source_height);
+    ESP_ERROR_CHECK(converted ? ESP_OK : ESP_ERR_INVALID_ARG);
     g_display->RLCD_Display();
     lv_display_flush_ready(display);
 }

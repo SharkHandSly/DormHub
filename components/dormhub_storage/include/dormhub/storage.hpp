@@ -15,7 +15,7 @@ struct ReaderEntry {
 };
 
 struct AudioEntry {
-    char name[96];
+    char name[256];
     uint32_t size;
     bool mp3;
 };

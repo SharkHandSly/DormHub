@@ -75,6 +75,19 @@ static void latest_seek_wins() {
     assert(transport.take_seek() == 120);
 }
 
+static void replacement_clears_old_seek() {
+    Transport transport;
+    transport.begin();
+    transport.seek(40);
+    transport.pause();
+    transport.begin();
+    assert(!transport.paused());
+    assert(transport.take_seek() == Transport::kNoSeek);
+    transport.seek(20);
+    transport.stop();
+    assert(transport.take_seek() == Transport::kNoSeek);
+}
+
 static void seek_clamps_to_length() {
     assert(clamp_seek_seconds(30, 100) == 30);
     assert(clamp_seek_seconds(100, 100) == 100);
@@ -98,6 +111,7 @@ int main() {
     stop_clears_pause();
     seek_is_consumed_once();
     latest_seek_wins();
+    replacement_clears_old_seek();
     seek_clamps_to_length();
     position_reports_what_was_set();
     std::puts("Playback transport stop, pause, seek and supersede tests passed");

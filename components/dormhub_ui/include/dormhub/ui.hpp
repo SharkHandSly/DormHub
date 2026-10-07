@@ -26,6 +26,7 @@ constexpr int timetable_slot(uint16_t start_minute, uint16_t end_minute) {
 
 enum class Page : uint8_t {
     kHome,
+    kMusic,
     kTimetable,
     kTasks,
     kFocus,
@@ -34,6 +35,22 @@ enum class Page : uint8_t {
     kDaily,
     kReader,
     kSettings,
+    kCount,
+};
+
+enum class PlayerControl : uint8_t {
+    kPlayPause,
+    kPrevious,
+    kNext,
+    kSeekBack,
+    kSeekForward,
+    kVolumeDown,
+    kVolumeUp,
+    kMute,
+    kMode,
+    kLibrary,
+    kStop,
+    kOverview,
     kCount,
 };
 
@@ -114,14 +131,26 @@ struct DashboardState {
     char reader_file[128];
     char reader_excerpt[384];
     uint32_t reader_offset;
-    // Now-playing readout for the settings page. Kept as plain fields so the UI
+    // Player readout. Kept as plain fields so the UI
     // component stays free of an audio dependency.
-    char playback_name[96];
+    char playback_name[256];
     uint32_t playback_elapsed_seconds;
     uint32_t playback_total_seconds;
     uint8_t playback_state;
     uint8_t volume_percent;
     bool muted;
+    uint8_t playback_mode;
+    bool playback_loading;
+    bool playback_available;
+    bool playback_sd_online;
+    char playback_error[64];
+    uint16_t playback_track_index; // 0xffff means no selected track.
+    uint16_t playback_track_count;
+    uint8_t player_control;
+    bool player_library_view;
+    uint16_t player_library_cursor;
+    uint16_t player_library_top;
+    char player_library_names[4][256];
     bool do_not_disturb;
     bool softap_enabled;
     char softap_ssid[33];
